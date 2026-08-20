@@ -1,0 +1,993 @@
+{
+  "name": "Compulsas-Listas de precios 2.4",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "compulsas",
+        "responseMode": "lastNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -2144,
+        704
+      ],
+      "id": "11f2a0e8-029d-42b7-b1f2-371b33f4063a",
+      "name": "Webhook",
+      "webhookId": "a0e71ba2-765d-4953-882d-b556b147cb0f"
+    },
+    {
+      "parameters": {
+        "functionCode": "// ============================================\n// Procesar Excel v28 - Switch por proveedor\n// IA solo como fallback extremo\n// (historial v17-v23 sin cambios)\n// v24: Proveedor 14 -> 3 bloques lado a lado; unidad pegada al nombre.\n// v25: Proveedor 14 -> FIX lectura por CLAVE de columna (__EMPTY/_n).\n// v26: Proveedor08 -> deteccion de unidad embebida (X CAJA / X KILO / X BOLSA / x 5L...)\n//      cargada al campo unidad y armada como \"NOMBRE (unidad)\".\n// v27: Proveedor08 -> el campo \"producto\" ahora es IDENTICO a la descripcion del\n//      extractor (sin limpiarEspacios, sin recortar \" x UNIDAD\", sin agregar\n//      \"(unidad)\"). La unidad se sigue detectando pero va SOLO en su campo.\n// v28: Proveedor 13 -> FIX de precios en formato AR (\"$3.263,16\"). Antes se\n//      borraban las comas y el punto de miles quedaba como decimal, asi\n//      3.263,16 terminaba valiendo 3.26. Ahora punto = miles / coma = decimal.\n// ============================================\n\nconst items = $input.all();\n\nif (!items || items.length === 0) {\n  return [{\n    json: {\n      text: \"ERROR: No datos en Excel.\",\n      fallback: true,\n      proveedor: \"Desconocido\"\n    }\n  }];\n}\n\n// ======= OBTENER PROVEEDOR =======\nlet proveedor = \"Desconocido\";\n\ntry {\n  proveedor = $('Leer webhook').first().json.proveedor?.trim() || \"Desconocido\";\n} catch (e) {}\n\ntry {\n  if (!proveedor || proveedor === \"Desconocido\") {\n    proveedor = $('Normalizar Telegram').first().json.proveedor?.trim() || \"Desconocido\";\n  }\n} catch (e) {}\n\nfunction normalizarTexto(txt) {\n  return String(txt || \"\")\n    .toLowerCase()\n    .normalize(\"NFD\")\n    .replace(/[\\u0300-\\u036f]/g, \"\")\n    .replace(/\\s+/g, \" \")\n    .trim();\n}\n\nfunction normalizarProveedor(nombre) {\n  const p = normalizarTexto(nombre).replace(/\\s/g, \"\");\n\n  if (p.includes(\"proveedor01\")) return \"Proveedor 01\";\n  if (p.includes(\"proveedor02\")) return \"Proveedor 02\";\n  if (p.includes(\"proveedor03\")) return \"Proveedor 03\";\n  if (p.includes(\"proveedor04\") || p.includes(\"proveedor04b\")) return \"Proveedor 04\";\n  if (p.includes(\"proveedor05\")) return \"Proveedor 05\";\n  if (p.includes(\"proveedor06\")) return \"Proveedor 06\";\n  if (p.includes(\"proveedor07\")) return \"Proveedor 07\";\n  if (p.includes(\"proveedor08\")) return \"Proveedor 08\";\n  if (p.includes(\"proveedor09\")) return \"Proveedor 09\";\n  if (p.includes(\"proveedor10\")) return \"Proveedor 10\";\n  if (p.includes(\"proveedor11\")) return \"Proveedor 11\";\n  if (p.includes(\"proveedor12\") || p.includes(\"proveedor12b\")) return \"Proveedor 12\";\n  if (p.includes(\"proveedor13\")) return \"Proveedor 13\";\n  if (p.includes(\"proveedor14\") || p.includes(\"proveedor14b\")) return \"Proveedor 14\";\n\n  return nombre || \"Desconocido\";\n}\n\nproveedor = normalizarProveedor(proveedor);\n\nconst headers = Object.keys(items[0].json || {});\n\n// ======= FUNCIONES AUXILIARES =======\nfunction parseNumero(valor) {\n  if (valor === null || valor === undefined || valor === \"\") return 0;\n  if (typeof valor === \"number\") return isNaN(valor) ? 0 : valor;\n\n  const limpio = String(valor)\n    .replace(/[^0-9.,\\-]/g, \"\")\n    .replace(/\\.(?=\\d{3}(?:\\D|$))/g, \"\")\n    .replace(\",\", \".\");\n\n  const n = parseFloat(limpio);\n  return isNaN(n) ? 0 : n;\n}\n\nfunction limpiarEspacios(txt) {\n  return String(txt || \"\").replace(/\\s+/g, \" \").trim();\n}\n\nfunction crearProducto(nombre, precio, proveedor, unidad = \"un\") {\n  const unidadNorm = limpiarEspacios(unidad).toLowerCase() || \"un\";\n  return {\n    producto: limpiarEspacios(nombre),\n    precio: Math.round(precio),\n    Precio: String(Math.round(precio)),\n    proveedor,\n    Proveedor: proveedor,\n    unidad: unidadNorm,\n    Unidad: unidadNorm,\n    fallback: false\n  };\n}\n\n// ======= PARSERS POR PROVEEDOR =======\n\nfunction parsearProveedor02(items, proveedor) {\n  const products = [];\n\n  for (const { json: row } of items) {\n    const nombre = String(row[\"__EMPTY\"] || \"\").trim();\n\n    if (!nombre || nombre.length < 3) continue;\n    if (nombre.includes(\":::\")) continue;\n    if (nombre.toLowerCase() === \"producto\") continue;\n\n    const lista  = parseNumero(row[\"__EMPTY_1\"]); // LISTA + IVA (fallback)\n    const desc   = parseNumero(row[\"__EMPTY_2\"]); // 10% DESC + IVA\n    const remito = parseNumero(row[\"__EMPTY_3\"]); // REMITO PRECIO FINAL\n    const esp    = parseNumero(row[\"__EMPTY_4\"]); // ESPECIALES +\n\n    const candidatos = [desc, remito, esp, lista].filter(p => p > 0);\n    if (candidatos.length === 0) continue;\n\n    const precio = Math.min(...candidatos);\n    products.push(crearProducto(nombre, precio, proveedor, \"un\"));\n  }\n\n  return products;\n}\n\nfunction parsearNunez(items, proveedor) {\n  const products = [];\n\n  function parsePrecioNunez(val) {\n    if (val === null || val === undefined || val === \"\") return 0;\n    const s = String(val).trim().toLowerCase();\n    if ([\"consulta\", \"-\", \"x\", \"s/p\", \"sin precio\"].includes(s)) return 0;\n    return parseNumero(s);\n  }\n\n  function esProductoValido(nombre) {\n    const n = normalizarTexto(nombre);\n    if (!n || n.length < 3) return false;\n    if (n.includes(\"lista\")) return false;\n    if (n.includes(\"marcelo\")) return false;\n    if (n.includes(\"nunez\")) return false;\n    if (n.includes(\"nuñez\")) return false;\n    if (n === \"kg\" || n === \"un\" || n === \"caj\") return false;\n    if (n.includes(\"producto\")) return false;\n    if (n.includes(\"precio\")) return false;\n    return true;\n  }\n\n  for (const { json: row } of items) {\n    const p1 = String(row[\"__EMPTY_1\"] || \"\").trim();\n    const u1 = String(row[\"__EMPTY_2\"] || \"kg\").trim().toLowerCase() || \"kg\";\n    const pr1 = parsePrecioNunez(row[\"__EMPTY_4\"]);\n\n    if (esProductoValido(p1) && pr1 > 0) {\n      products.push(crearProducto(p1, pr1, proveedor, u1));\n    }\n\n    const p2 = String(row[\"__EMPTY_6\"] || \"\").trim();\n    const u2 = String(row[\"__EMPTY_8\"] || \"kg\").trim().toLowerCase() || \"kg\";\n    const pr2 = parsePrecioNunez(row[\"__EMPTY_9\"]);\n\n    if (esProductoValido(p2) && pr2 > 0) {\n      products.push(crearProducto(p2, pr2, proveedor, u2));\n    }\n  }\n\n  return products;\n}\n\nfunction parsearCarnesProveedor04(items, proveedor) {\n  const products = [];\n\n  for (const { json: row } of items) {\n    const codigo = String(row[\"__EMPTY_1\"] || \"\").trim();\n    const codigoBarra = String(row[\"__EMPTY_2\"] || \"\").trim();\n    const nombre = limpiarEspacios(row[\"__EMPTY_3\"]);\n    const unidad = limpiarEspacios(row[\"__EMPTY_4\"] || \"kg\").toLowerCase();\n    const precioTotal = parseNumero(row[\"__EMPTY_7\"]);\n\n    const n = normalizarTexto(nombre);\n    if (!nombre || nombre.length < 3) continue;\n    if (n.includes(\"descripcion\")) continue;\n    if (n.includes(\"rubro\")) continue;\n    if (n.includes(\"subrubro\")) continue;\n    if (n.includes(\"total\")) continue;\n    if (precioTotal <= 0) continue;\n\n    products.push({\n      ...crearProducto(nombre, precioTotal, proveedor, unidad || \"kg\"),\n      codigo,\n      codigo_barra: codigoBarra\n    });\n  }\n\n  return products;\n}\n\nfunction parsearProveedor01(items, proveedor) {\n  const products = [];\n\n  const skipPatterns = [\n    \"descripcion\", \"descripción\", \"lista nombre\", \"vigencia\",\n    \"precios especiales\", \"codigo\", \"código\", \"precio nuevo\", \"producto\", \"unidad\"\n  ];\n\n  for (const { json: row } of items) {\n    let nombre = String(row[\"__EMPTY_2\"] || \"\").trim().replace(/\\s+/g, \" \");\n    let unidad = String(row[\"__EMPTY_3\"] || \"un\").trim().toLowerCase() || \"un\";\n    let precio = parseNumero(row[\"__EMPTY_4\"]);\n\n    if (!nombre || precio <= 0) {\n      const vals = Object.values(row).map(v => String(v || \"\").trim());\n      for (let i = 0; i < vals.length; i++) {\n        const posibleNombre = vals[i];\n        const posibleUnidad = vals[i + 1] || \"un\";\n        const posiblePrecio = parseNumero(vals[i + 2]);\n\n        if (\n          posibleNombre &&\n          posibleNombre.length >= 3 &&\n          posiblePrecio > 0 &&\n          !skipPatterns.some(s => normalizarTexto(posibleNombre).includes(s))\n        ) {\n          nombre = posibleNombre;\n          unidad = posibleUnidad;\n          precio = posiblePrecio;\n          break;\n        }\n      }\n    }\n\n    const nombreLower = normalizarTexto(nombre);\n    if (!nombre || nombre.length < 3) continue;\n    if (precio <= 0) continue;\n    if (skipPatterns.some(s => nombreLower.includes(normalizarTexto(s)))) continue;\n\n    products.push(crearProducto(nombre, precio, proveedor, unidad));\n  }\n\n  return products;\n}\n\nfunction parsearProveedor05(items, headers, proveedor) {\n  const products = [];\n\n  let prodKey = headers.find(h => String(h).toUpperCase() === \"PRODUCTO\");\n  let precioKey = headers.find(h => String(h).toUpperCase() === \"SIN IVA\");\n\n  if (!prodKey) prodKey = headers[1];\n  if (!precioKey) precioKey = headers[2];\n  if (!prodKey || !precioKey) return products;\n\n  const PRECIO_MINIMO = 1;\n\n  function detectarUnidadProveedor05(nombre) {\n    const n = String(nombre || \"\").toUpperCase();\n    const m = n.match(\n      /(\\d+(?:[.,]\\d+)?)\\s*(KILO|KG|GRS|GR|LTS|LT|LITRO|ML|CC|CAP|TAB|UND|UNI|MTS|MT|G|L|K|U)\\b/\n    );\n    if (m) {\n      const u = m[2];\n      if ([\"KG\", \"K\", \"KILO\"].includes(u)) return \"kg\";\n      if ([\"G\", \"GR\", \"GRS\"].includes(u)) return \"g\";\n      if ([\"L\", \"LT\", \"LTS\", \"LITRO\"].includes(u)) return \"l\";\n      if (u === \"ML\") return \"ml\";\n      if (u === \"CC\") return \"cc\";\n      if ([\"U\", \"UN\", \"UND\", \"UNI\", \"TAB\", \"CAP\"].includes(u)) return \"un\";\n      if ([\"MTS\", \"MT\"].includes(u)) return \"m\";\n    }\n    if (/\\bX\\s*KG\\b/.test(n)) return \"kg\";\n    return \"un\";\n  }\n\n  for (const { json: row } of items) {\n    const nombre = String(row[prodKey] || \"\").trim();\n    const precio = parseNumero(row[precioKey]);\n\n    if (!nombre || nombre.length < 3) continue;\n    const nu = nombre.toUpperCase();\n    if (nu === \"PRODUCTO\" || nu === \"CÓDIGO\" || nu === \"CODIGO\") continue;\n    if (Math.round(precio) < PRECIO_MINIMO) continue;\n\n    const unidad = detectarUnidadProveedor05(nombre);\n    const nombreConUnidad = `${limpiarEspacios(nombre)} (${unidad})`;\n    products.push(crearProducto(nombreConUnidad, precio, proveedor, unidad));\n  }\n\n  return products;\n}\n\nfunction parsearProveedor06(items, headers, proveedor) {\n  const products = [];\n  if (!items || !items.length) return products;\n\n  let colNombre = null, colUnidad = null, colCIVA = null, colSIVA = null, colCodigo = null;\n\n  for (const { json: row } of items) {\n    const entries = Object.entries(row || {})\n      .map(([k, v]) => [k, String(v == null ? \"\" : v).toUpperCase().trim()]);\n    const tieneProducto = entries.some(([, v]) => v.includes(\"PRODUCTO\"));\n    const tieneIVA       = entries.some(([, v]) => v.includes(\"/IVA\"));\n    if (tieneProducto && tieneIVA) {\n      for (const [k, v] of entries) {\n        if (v.includes(\"PRODUCTO\")) colNombre = k;\n        else if (v.includes(\"MEDIDA\")) colUnidad = k;\n        else if (v.includes(\"C/IVA\")) colCIVA = k;\n        else if (v.includes(\"/IVA\")) colSIVA = k;\n        else if (v.includes(\"CODIGO\") || v.includes(\"CÓDIGO\")) colCodigo = k;\n      }\n      break;\n    }\n  }\n\n  if (!colNombre || !colSIVA) {\n    let keys = headers || [];\n    for (const it of items) {\n      const k = Object.keys(it.json || {});\n      if (k.length > keys.length) keys = k;\n    }\n    colCodigo = colCodigo || keys[0] || null;\n    colNombre = colNombre || keys[1] || null;\n    colUnidad = colUnidad || keys[2] || null;\n    colCIVA   = colCIVA   || keys[3] || null;\n    colSIVA   = colSIVA   || keys[4] || null;\n  }\n\n  if (!colNombre || !colSIVA) return products;\n\n  function parsePrecioProveedor06(valor) {\n    if (valor === null || valor === undefined || valor === \"\") return 0;\n    if (typeof valor === \"number\") return isNaN(valor) ? 0 : valor;\n    const s = String(valor).replace(/[^0-9.,\\-]/g, \"\").replace(\",\", \".\");\n    const n = parseFloat(s);\n    return isNaN(n) ? 0 : n;\n  }\n\n  const seen = {};\n  let enZonaPromo = false;\n  for (const { json: row } of items) {\n    const joined = Object.values(row || {})\n      .map(v => String(v == null ? \"\" : v).toUpperCase()).join(\" \");\n    if (joined.includes(\"CUENTA CORRIENTE\") || joined.includes(\"DINAMICA\") ||\n        joined.includes(\"UN CON PROMO\") || joined.includes(\"FIN DE MES\")) {\n      enZonaPromo = true;\n    }\n    if (enZonaPromo) continue;\n\n    const nombre = String(row[colNombre] || \"\").trim().replace(/\\s+/g, \" \");\n    if (!nombre || nombre.length < 3) continue;\n    const nUp = nombre.toUpperCase();\n    if (nUp === \"PRODUCTOS\" || nUp === \"PRODUCTO\") continue;\n\n    const precio = parsePrecioProveedor06(row[colSIVA]);\n    if (precio <= 0) continue;\n\n    const unidad = colUnidad\n      ? (String(row[colUnidad] || \"un\").toLowerCase().trim() || \"un\")\n      : \"un\";\n\n    if (seen[nUp]) continue;\n    seen[nUp] = true;\n\n    products.push(crearProducto(nombre, precio, proveedor, unidad));\n  }\n\n  return products;\n}\n\nfunction parsearCIA(items, proveedor) {\n  const products = [];\n  const primeraFila = items[0]?.json || {};\n  const prodKey = Object.keys(primeraFila).find(k => !k.startsWith(\"__EMPTY\"));\n  if (!prodKey) return products;\n\n  const kiloKey = \"__EMPTY\";\n  const bultoKey = \"__EMPTY_1\";\n  const unidadKey = \"__EMPTY_2\";\n  const obsKey = \"__EMPTY_3\";\n\n  const skipExactos = new Set([\n    \"\",\n    \"C\", \"D\", \"F\", \"H\", \"J\", \"K\", \"L\", \"M\", \"N\", \"P\", \"R\", \"S\", \"T\", \"U\", \"V\", \"Z\",\n    \"PRODUCTO / VERDURAS\", \"PRODUCTO / FRUTAS\", \"PRODUCTO / VARIOS\", \"PRODUCTO / AROMATICAS\",\n    \"LOS PRECIOS QUEDAN SUJETOS A MODIFICACIONES\",\n    \"KG\", \"KILO\", \"BULTO\", \"UNIDAD / PAQUETE\", \"OBSERVACIONES\"\n  ]);\n\n  function limpiarNombreCIA(nombre) {\n    if (nombre === null || nombre === undefined) return \"\";\n    let n = limpiarEspacios(String(nombre));\n    n = n.replace(/^[A-Z]\\s+/, \"\").trim();\n    if (/^[A-Z]$/.test(n)) return \"\";\n    return n;\n  }\n\n  for (const { json: row } of items) {\n    const nombre = limpiarNombreCIA(row[prodKey]);\n    const nombreUpper = nombre.toUpperCase();\n\n    if (!nombre || nombre.length < 2) continue;\n    if (skipExactos.has(nombreUpper)) continue;\n    if (nombreUpper.includes(\"LISTA SEMANAL\")) continue;\n    if (nombreUpper.includes(\"LOS PRECIOS\")) continue;\n    if (nombreUpper.startsWith(\"PRODUCTO /\")) continue;\n\n    const kilo = parseNumero(row[kiloKey]);\n    const bulto = parseNumero(row[bultoKey]);\n    const unidad = parseNumero(row[unidadKey]);\n    const observaciones = limpiarEspacios(row[obsKey] || \"\");\n\n    if (kilo > 0) {\n      products.push({ ...crearProducto(`${nombre} (KG)`, kilo, proveedor, \"kg\"), producto_base: nombre, observaciones });\n    }\n    if (bulto > 0) {\n      products.push({ ...crearProducto(`${nombre} (BULTO)`, bulto, proveedor, \"bulto\"), producto_base: nombre, observaciones });\n    }\n    if (unidad > 0) {\n      products.push({ ...crearProducto(`${nombre} (UNIDAD)`, unidad, proveedor, \"unidad\"), producto_base: nombre, observaciones });\n    }\n  }\n\n  return products;\n}\n\nfunction parsearPROVEEDOR08(items, headers, proveedor) {\n  const products = [];\n\n  // Columnas por encabezado; si falla -> posicion fija (A=cod, B=desc, C=precio).\n  let prodKey   = headers.find(h => String(h).toLowerCase().includes(\"descrip\"));\n  let precioKey = headers.find(h => String(h).toLowerCase().includes(\"precio\"));\n  let keys = headers || [];\n  for (const it of items) {\n    const k = Object.keys(it.json || {});\n    if (k.length > keys.length) keys = k;\n  }\n  if (!prodKey)   prodKey   = keys[1] || keys[0] || null;\n  if (!precioKey) precioKey = keys[2] || keys[1] || null;\n  if (!prodKey || !precioKey) return products;\n\n  // Detecta la unidad embebida (para el campo unidad). NO modifica el nombre.\n  function detectarUnidadProveedor08(nombre) {\n    function norm(t) {\n      return (\" \" + String(t || \"\").toLowerCase() + \" \")\n        .normalize(\"NFD\").replace(/[\\u0300-\\u036f]/g, \"\")  // cajón -> cajon\n        .replace(/(\\d)([a-z])/gi, \"$1 $2\")\n        .replace(/([a-z])(\\d)/gi, \"$1 $2\");\n    }\n    const mm = String(nombre || \"\").match(/\\s[xX]\\s+(.+)$/);\n    const cola = norm(mm ? mm[1] : \"\");\n    const full = norm(nombre);\n\n    function buscar(t) {\n      if (/\\bcajon\\b/.test(t))            return \"cajon\";\n      if (/\\bcaja\\b/.test(t))             return \"caja\";\n      if (/\\bbolsa\\b/.test(t))            return \"bolsa\";\n      if (/\\bpaq(uete)?\\b/.test(t))       return \"paq\";\n      if (/\\b(bandeja|band|bja)\\b/.test(t)) return \"band\";\n      if (/\\bmaple\\b/.test(t))            return \"maple\";\n      if (/\\bblister\\b/.test(t))          return \"blister\";\n      if (/\\bfrasco\\b/.test(t))           return \"frasco\";\n      if (/\\bbotella\\b/.test(t))          return \"botella\";\n      if (/\\bplanta\\b/.test(t))           return \"planta\";\n      if (/\\briestra\\b/.test(t))          return \"riestra\";\n      if (/\\b(unidad|und|uni|un)\\b/.test(t)) return \"un\";\n      if (/\\b(litros?|lts?|l)\\b/.test(t)) return \"l\";\n      if (/\\b(ml|cm3?|cc)\\b/.test(t))     return \"ml\";\n      if (/\\b(docena|doc)\\b/.test(t))     return \"doc\";\n      if (/\\b(kilos?|kg|k)\\b/.test(t))    return \"kg\";\n      return null;\n    }\n    return buscar(cola) || buscar(full) || \"un\";\n  }\n\n  for (const { json: row } of items) {\n    // Nombre CRUDO, tal cual lo entrega el extractor (sin limpiarEspacios).\n    const nombreRaw = String(row[prodKey] == null ? \"\" : row[prodKey]);\n    const precio = parseNumero(row[precioKey]);\n\n    // Filtros: version normalizada SOLO para descartar headers; no toca nombreRaw.\n    const nf = normalizarTexto(nombreRaw);\n    if (!nombreRaw || nombreRaw.trim().length < 3) continue;\n    if (nf === \"descripcion\") continue;\n    if (nf === \"producto\" || nf === \"precio\") continue;\n    if (nf.startsWith(\"cod\") && nf.includes(\"articulo\")) continue;\n    if (precio <= 0) continue;\n\n    const unidad = detectarUnidadProveedor08(nombreRaw);\n\n    // producto = IDENTICO al origen. La unidad va solo en su propio campo.\n    products.push({\n      ...crearProducto(nombreRaw, precio, proveedor, unidad),\n      producto: nombreRaw\n    });\n  }\n\n  return products;\n}\n\nfunction parsearProveedor09(items, proveedor) {\n  const products = [];\n\n  for (const { json: row } of items) {\n    const valores = Object.values(row).map(v => String(v || \"\").trim());\n    if (valores.length < 3) continue;\n\n    const nombre = limpiarEspacios(valores[1]);\n    const precio = parseNumero(valores[2]);\n\n    if (normalizarTexto(nombre) === \"descripcion\") continue;\n    if (!nombre || nombre.length < 3) continue;\n    if (precio <= 0) continue;\n\n    products.push(crearProducto(nombre, precio, proveedor, \"un\"));\n  }\n\n  return products;\n}\n\nfunction parsearProveedor10(items, proveedor) {\n  const products = [];\n\n  function parsePrecioProveedor10(valor) {\n    if (valor === null || valor === undefined || valor === \"\") return 0;\n    if (typeof valor === \"number\") return isNaN(valor) ? 0 : valor;\n    const s = String(valor).replace(/[^0-9.,\\-]/g, \"\").replace(\",\", \".\");\n    const n = parseFloat(s);\n    return isNaN(n) ? 0 : n;\n  }\n\n  for (const { json: row } of items) {\n    const valores = Object.values(row);\n    if (valores.length < 4) continue;\n\n    const codigo = String(valores[0] || \"\").trim();\n    const nombre = limpiarEspacios(valores[1]);\n    const unidad = limpiarEspacios(valores[2]);\n    const precio = parsePrecioProveedor10(valores[3]);\n\n    if (!valores[1] && !valores[2] && !valores[3]) continue;\n    if (!/^\\d+$/.test(codigo.replace(/^0+/, \"\") || \"0\")) continue;\n    if (!nombre || nombre.length < 3) continue;\n    if (precio <= 0) continue;\n\n    products.push(crearProducto(nombre, precio, proveedor, unidad || \"un\"));\n  }\n\n  return products;\n}\n\nfunction parsearProveedor11(items, proveedor) {\n  const products = [];\n\n  const SKIP = new Set([\n    \"ARTICULO+COD\", \"TRENES + NG\", \"Kilo\", \"Cajón\", \"CANTIDAD\", \"PRECIO*\",\n    \"PRODUCTO\", \"Cantidad\", \"CONGELADOS\", \"CARBON\", \"* LOS PRECIOS ESTAN SUJET\"\n  ]);\n\n  const itemsProveedor11 = items.slice(2);\n\n  for (const { json: row } of itemsProveedor11) {\n    const vals = Object.values(row);\n\n    const nombreA = String(vals[0] || \"\").trim();\n    const precioD = parseNumero(vals[3]);\n    if (nombreA && !SKIP.has(nombreA) && nombreA.length >= 2 && precioD > 0) {\n      products.push(crearProducto(nombreA, precioD, proveedor, \"kg\"));\n    }\n\n    const nombreF = String(vals[5] || \"\").trim();\n    const precioI = parseNumero(vals[8]);\n    if (nombreF && !SKIP.has(nombreF) && nombreF.length >= 2 && precioI > 0) {\n      products.push(crearProducto(nombreF, precioI, proveedor, \"kg\"));\n    }\n  }\n\n  return products;\n}\n\n// ======= PROVEEDOR 14 =======\n// 3 BLOQUES lado a lado. Lectura por CLAVE de columna (__EMPTY/_n) porque n8n\n// descarta celdas vacias y Object.values se desalinea.\n//   Bloque 1: A=__EMPTY(0)   B=__EMPTY_1   C=__EMPTY_2\n//   Bloque 2: G=__EMPTY_6    H=__EMPTY_7   I=__EMPTY_8\n//   Bloque 3: M=__EMPTY_12   N=__EMPTY_13  O=__EMPTY_14\nfunction parsearProveedor14(items, proveedor) {\n  const products = [];\n\n  const SKIP = [\n    \"producto\", \"pago regular\", \"un/kg\", \"$ un/kg\", \"bulto\", \"$ bulto\",\n    \"Proveedor 14\", \"lista\", \"precio\"\n  ];\n\n  function esProductoValido(nombre) {\n    const n = normalizarTexto(nombre);\n    if (!n || n.length < 2) return false;\n    if (/^\\d+([.,]\\d+)?$/.test(n)) return false;\n    if (SKIP.some(s => n === s || n.startsWith(s))) return false;\n    return true;\n  }\n\n  function unidadDisplay(uRaw) {\n    const u = limpiarEspacios(uRaw);\n    if (!u || u === \"0\") return \"\";\n    return u;\n  }\n\n  function rank(k) {\n    if (k === \"__EMPTY\") return 0;\n    const m = /^__EMPTY_(\\d+)$/.exec(k);\n    return m ? parseInt(m[1], 10) : null;\n  }\n  function keyForRank(r) { return r === 0 ? \"__EMPTY\" : \"__EMPTY_\" + r; }\n\n  let prodRanks = null;\n  for (const { json: row } of items) {\n    const rs = [];\n    for (const k of Object.keys(row)) {\n      if (normalizarTexto(row[k]) === \"producto\") {\n        const r = rank(k);\n        if (r !== null) rs.push(r);\n      }\n    }\n    if (rs.length >= 2) { prodRanks = rs.sort((a, b) => a - b); break; }\n  }\n  if (!prodRanks || !prodRanks.length) prodRanks = [0, 6, 12];\n\n  const BLOQUES = prodRanks.map(r => [r, r + 1, r + 2]);\n\n  for (const { json: row } of items) {\n    for (const [rNom, rPre, rUni] of BLOQUES) {\n      const nombre = limpiarEspacios(row[keyForRank(rNom)]);\n      const precio = parseNumero(row[keyForRank(rPre)]);\n\n      if (!esProductoValido(nombre)) continue;\n      if (precio <= 0) continue;\n\n      const uDisp = unidadDisplay(row[keyForRank(rUni)]);\n      const nombreFinal = uDisp ? `${nombre} ${uDisp}` : nombre;\n      const unidadField = (uDisp || \"un\").toLowerCase();\n\n      products.push(crearProducto(nombreFinal, precio, proveedor, unidadField));\n    }\n  }\n\n  return products;\n}\n\nfunction parsearProveedor12(items, proveedor) {\n  const products = [];\n\n  const SKIP = new Set([\"producto\", \"fecha vigente\", \"proveedor\", \"\"]);\n\n  function detectarUnidad(nombre) {\n    const n = normalizarTexto(nombre);\n    if (n === \"pollo\") return \"un\";\n    return \"kg\";\n  }\n\n  for (const { json: row } of items) {\n    const vals = Object.values(row).map(v => String(v || \"\").trim());\n\n    let nombre = String(row[\"Proveedor\"] || row[\"Producto\"] || vals[0] || \"\").trim();\n    let precioRaw = row[\"Proveedor 12\"] || row[\"Precio\"] || vals[1] || \"\";\n\n    nombre = limpiarEspacios(nombre);\n    const precio = parseNumero(precioRaw);\n    const n = normalizarTexto(nombre);\n\n    if (!nombre || nombre.length < 3) continue;\n    if (SKIP.has(n)) continue;\n    if (precio <= 0) continue;\n\n    products.push(crearProducto(nombre, precio, proveedor, detectarUnidad(nombre)));\n  }\n\n  return products;\n}\n\n// ======= PARSER FORMATO ESTÁNDAR =======\nfunction parsearFormatoEstandar(items, proveedor) {\n  const products = [];\n\n  for (const { json: row } of items) {\n    const vals = Object.values(row);\n    if (vals.length < 3) continue;\n\n    const nombre = String(vals[0] || \"\").trim();\n    const unidad = String(vals[1] || \"un\").trim().toLowerCase();\n    const precio = parseNumero(vals[2]);\n\n    if (!nombre || nombre.length < 3) continue;\n\n    const lower = normalizarTexto(nombre);\n    if (lower === \"producto\") continue;\n    if (lower.startsWith(\"proveedor:\")) continue;\n    if (lower.startsWith(\"fecha:\")) continue;\n    if (lower === \"descripcion\" || lower === \"descripción\") continue;\n    if (precio <= 0) continue;\n\n    products.push(crearProducto(nombre, precio, proveedor, unidad || \"un\"));\n  }\n\n  return products;\n}\n\n// ======= FALLBACK IA =======\nfunction fallbackGemini(items, headers, proveedor) {\n  const encabezado = `LISTA DE PRECIOS EXCEL - ${proveedor}\\n\\nCOLUMNAS: ${headers.join(\" | \")}\\n---\\n`;\n  const CHUNK_SIZE = 6000;\n  const chunks = [];\n  let currentChunk = encabezado;\n\n  for (const { json: row } of items) {\n    const vals = Object.values(row).filter(v => v !== null && v !== undefined && v !== \"\");\n    if (!vals.length) continue;\n\n    const linea = vals.join(\" | \") + \"\\n\";\n\n    if (\n      currentChunk.length + linea.length > CHUNK_SIZE &&\n      currentChunk.length > encabezado.length + 50\n    ) {\n      chunks.push(currentChunk);\n      currentChunk = \"LISTA (continuación)\\n---\\n\";\n    }\n\n    currentChunk += linea;\n  }\n\n  if (currentChunk.trim().length > 10) chunks.push(currentChunk);\n\n  return chunks.map((chunk, c) => ({\n    text: chunk,\n    proveedor,\n    Proveedor: proveedor,\n    fallback: true,\n    motivo: \"Parser normal no logró extraer productos suficientes\",\n    chunk: c + 1,\n    totalChunks: chunks.length\n  }));\n}\n\n// ======= PROVEEDOR 13 =======\nfunction parsearProveedor13(items, proveedor) {\n  const products = [];\n\n  // v28: FIX formato AR. Antes se borraban las comas y el punto quedaba como\n  // decimal, asi \"$3.263,16\" terminaba valiendo 3.26. Ahora se interpreta\n  // punto = miles / coma = decimal, y tambien el formato ingles \"3263.16\".\n  function parsePrecioProveedor13(valor) {\n    if (valor === null || valor === undefined || valor === \"\") return 0;\n    if (typeof valor === \"number\") return isNaN(valor) ? 0 : valor;\n\n    let s = String(valor).replace(/[^0-9.,\\-]/g, \"\");\n    if (!s) return 0;\n\n    const tienePunto = s.indexOf(\".\") !== -1;\n    const tieneComa  = s.indexOf(\",\") !== -1;\n\n    if (tienePunto && tieneComa) {\n      // manda el ultimo separador: ese es el decimal\n      s = s.lastIndexOf(\",\") > s.lastIndexOf(\".\")\n        ? s.replace(/\\./g, \"\").replace(/,/g, \".\")   // 3.263,16 -> 3263.16\n        : s.replace(/,/g, \"\");                     // 3,263.16 -> 3263.16\n    } else if (tieneComa) {\n      s = (/,\\d{3}(?:\\D|$)/.test(s) && !/,\\d{1,2}$/.test(s))\n        ? s.replace(/,/g, \"\")                      // 3,263 -> 3263 (miles)\n        : s.replace(/,/g, \".\");                    // 3,26  -> 3.26 (decimal)\n    } else if (tienePunto) {\n      s = s.replace(/\\.(?=\\d{3}(?:\\D|$))/g, \"\");   // 3.263 -> 3263 (miles)\n    }\n\n    const n = parseFloat(s);\n    return isNaN(n) ? 0 : n;\n  }\n\n  function normalizarUnidadCC(uRaw) {\n    const u = String(uRaw || \"\").toLowerCase();\n    if (u === \"kg\") return \"kg\";\n    if ([\"g\", \"gr\", \"grs\"].includes(u)) return \"g\";\n    if ([\"l\", \"lt\", \"lts\", \"litro\"].includes(u)) return \"l\";\n    if (u === \"ml\") return \"ml\";\n    if (u === \"cc\") return \"cc\";\n    if ([\"u\", \"un\", \"und\", \"uni\", \"unidad\"].includes(u)) return \"un\";\n    if ([\"paq\", \"paquete\"].includes(u)) return \"paq\";\n    return null;\n  }\n\n  function detectarUnidadProveedor13(nombre) {\n    const n = String(nombre || \"\");\n    const re = /x\\s*(\\d+(?:[.,]\\d+)?)\\s*(kg|grs|gr|g|lts|lt|litro|l|ml|cc|und|uni|unidad|un|u|paq|paquete)\\b\\.?/gi;\n    let m, last = null;\n    while ((m = re.exec(n)) !== null) last = m;\n    if (last) {\n      const norm = normalizarUnidadCC(last[2]);\n      if (norm) return norm;\n    }\n    const m2 = n.match(/x\\s*(kg|paq|paquete|unidad|un|u)\\b/i);\n    if (m2) return normalizarUnidadCC(m2[1]) || \"un\";\n    return \"un\";\n  }\n\n  for (const { json: row } of items) {\n    const vals = Object.values(row);\n\n    const nombre = String(vals[0] || \"\").trim();\n    const precio = parsePrecioProveedor13(vals[1]);\n\n    if (!nombre || nombre.length < 3) continue;\n\n    const lower = normalizarTexto(nombre);\n    if (lower === \"producto\") continue;\n    if (lower.startsWith(\"proveedor:\")) continue;\n    if (lower.startsWith(\"fecha:\")) continue;\n    if (lower === \"precio\") continue;\n    if (precio <= 0) continue;\n\n    const unidad = detectarUnidadProveedor13(nombre);\n    const nombreConUnidad = `${limpiarEspacios(nombre)} (${unidad})`;\n    products.push(crearProducto(nombreConUnidad, precio, proveedor, unidad));\n  }\n\n  return products;\n}\n\n// ======= ESTIMADOR DE FILAS CON PRECIO (insumo del gate) =======\nfunction estimarFilasConPrecio(items) {\n  const UMBRAL_PRECIO = 50;\n  const SKIP_HEADER = [\n    \"producto\", \"descripcion\", \"precio\", \"codigo\", \"lista\", \"vigencia\",\n    \"proveedor\", \"fecha\", \"unidad\", \"total\", \"observaciones\", \"cantidad\",\n    \"articulo\", \"detalle\", \"rubro\", \"subrubro\"\n  ];\n  let n = 0;\n  for (const { json: row } of items) {\n    const vals = Object.values(row || {});\n    let tieneNombre = false, tienePrecio = false;\n    for (const v of vals) {\n      const s = String(v == null ? \"\" : v).trim();\n      if (!s) continue;\n      const esNum = /^[\\$\\s]*-?[\\d.,]+\\s*$/.test(s);\n      if (!esNum && s.length >= 3) {\n        const sl = normalizarTexto(s);\n        if (!SKIP_HEADER.some(k => sl === k || sl.startsWith(k + \" \"))) tieneNombre = true;\n      }\n      if (parseNumero(v) >= UMBRAL_PRECIO) tienePrecio = true;\n    }\n    if (tieneNombre && tienePrecio) n++;\n  }\n  return n;\n}\n\n// ======= GATE DE CALIDAD =======\nconst UMBRAL_GATE = 0.6;\nfunction evaluarGate(capturados, esperados) {\n  const ratio = esperados > 0 ? capturados / esperados : 1;\n  const ok = capturados > 0 && (esperados < 5 || ratio >= UMBRAL_GATE);\n  return { ok, ratio, capturados, esperados };\n}\n\n// ======= MAPA DE PARSERS =======\nconst PARSERS = {\n  \"Proveedor 02\":         (it, h, pr) => parsearProveedor02(it, pr),\n  \"Proveedor 03\":    (it, h, pr) => parsearNunez(it, pr),\n  \"Proveedor 04\":   (it, h, pr) => parsearCarnesProveedor04(it, pr),\n  \"Proveedor 01\":      (it, h, pr) => parsearProveedor01(it, pr),\n  \"Proveedor 05\":          (it, h, pr) => parsearProveedor05(it, h, pr),\n  \"Proveedor 06\":        (it, h, pr) => parsearProveedor06(it, h, pr),\n  \"Proveedor 07\":              (it, h, pr) => parsearCIA(it, pr),\n  \"Proveedor 08\":              (it, h, pr) => parsearPROVEEDOR08(it, h, pr),\n  \"Proveedor 09\":        (it, h, pr) => parsearProveedor09(it, pr),\n  \"Proveedor 10\":       (it, h, pr) => parsearProveedor10(it, pr),\n  \"Proveedor 11\":           (it, h, pr) => parsearProveedor11(it, pr),\n  \"Proveedor 14\": (it, h, pr) => parsearProveedor14(it, pr),\n  \"Proveedor12\":             (it, h, pr) => parsearProveedor12(it, pr),\n  \"Proveedor 12\": (it, h, pr) => parsearProveedor12(it, pr),\n  \"Proveedor 13\":       (it, h, pr) => parsearProveedor13(it, pr)\n};\n\nconst FORZAR_IA = [];\n\n// ======= EJECUCION DE LA CASCADA =======\nconst EXCEL_VER = \"v28\";\nconst esperados = estimarFilasConPrecio(items);\n\nfunction adornar(products, parserUsado, gate) {\n  return products.map(p => ({\n    json: {\n      ...p,\n      parser_excel: parserUsado,\n      excel_ver: EXCEL_VER,\n      gate_esperados: gate.esperados,\n      gate_capturados: gate.capturados,\n      gate_ratio: Number(gate.ratio.toFixed(2))\n    }\n  }));\n}\n\nfunction aGemini(motivo, capEsp, capStd) {\n  return fallbackGemini(items, headers, proveedor).map(p => ({\n    json: {\n      ...p,\n      excel_ver: EXCEL_VER,\n      gate_esperados: esperados,\n      gate_capturados_especifico: capEsp,\n      gate_capturados_estandar: capStd,\n      motivo\n    }\n  }));\n}\n\nif (FORZAR_IA.includes(proveedor)) {\n  return aGemini(\"Proveedor en FORZAR_IA -> directo a Gemini\", 0, 0);\n}\n\nconst parserEspecifico = PARSERS[proveedor] || null;\nconst prodsEsp = parserEspecifico ? parserEspecifico(items, headers, proveedor) : [];\nconst gateEsp = evaluarGate(prodsEsp.length, esperados);\n\nif (parserEspecifico && gateEsp.ok) {\n  return adornar(prodsEsp, \"especifico\", gateEsp);\n}\n\nconst prodsStd = parsearFormatoEstandar(items, proveedor);\nconst gateStd = evaluarGate(prodsStd.length, esperados);\n\nif (!parserEspecifico) {\n  if (gateStd.ok && prodsStd.length >= 5) {\n    return adornar(prodsStd, \"estandar\", gateStd);\n  }\n  return aGemini(\"Sin parser especifico y estandar insuficiente -> Gemini\", prodsEsp.length, prodsStd.length);\n}\n\nif (gateStd.ok && prodsStd.length > prodsEsp.length) {\n  return adornar(prodsStd, \"estandar_rescate\", gateStd);\n}\n\nreturn aGemini(\n  \"Parser especifico incompleto (\" + gateEsp.capturados + \"/\" + esperados + \") -> cascada a Gemini\",\n  prodsEsp.length,\n  prodsStd.length\n);"
+      },
+      "id": "cd412016-1c5a-4263-b1b7-38eac7ca5e3d",
+      "name": "Procesar Excel",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        -704,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "xls",
+        "binaryPropertyName": "archivo",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        -1056,
+        272
+      ],
+      "id": "c783867b-8a29-44ec-a40f-21d0a84a746f",
+      "name": "Extract from File1"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $binary?.archivo?.mimeType || $json.mime_type }}",
+                    "rightValue": "spreadsheet",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    },
+                    "id": "ad7e7ee7-ed75-4b4e-8939-72eaf974182d"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Excel"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "0b767f59-e7d7-4426-b47f-f6a8e7ceccb4",
+                    "leftValue": "={{ $binary?.archivo?.mimeType || $json.mime_type }}",
+                    "rightValue": "pdf",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Pdf"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "963dac32-dffe-4ac4-a5cd-3573fb8219f0",
+                    "leftValue": "={{ $binary?.archivo?.mimeType || $json.mime_type }}",
+                    "rightValue": "image",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "imagen"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "e8968d31-8268-453a-be55-3d311b05a8d8",
+                    "leftValue": "={{ $binary?.archivo?.mimeType || $json.mime_type }}",
+                    "rightValue": "ms-excel",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Excel viejo"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        -1168,
+        656
+      ],
+      "id": "f064dc09-013a-4233-aec8-d49a7cd0a69b",
+      "name": "Switch"
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "archivo",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        -896,
+        672
+      ],
+      "id": "e8624322-22e2-4dc6-b389-e75685e614dd",
+      "name": "Extract from File2"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================\n  // Procesar PDF v22 - ESPECIFICO -> GEMINI (A) -> OPENAI (B)\n  // Proveedor viene desde Resolver Proveedor / Unir Meta PDF\n  // Parser específico si existe y funciona\n  // Si no alcanza -> Gemini (plan A)\n  // OpenAI queda como plan B en el flujo\n  // generic_preview solo como apoyo para Gemini\n  //\n  // CAMBIO v19 (respecto a v18):\n  //   - SAS: sasParsePrecio autodetecta formato AR (12.000,00) y US (12,000.00).\n  //          + maneja layout de 1 o 2 columnas por renglón (sin cambios extra).\n  //   - SAS: skip de footer ampliado (GISTICA|EMANDA).\n  //\n  // CAMBIO v20 (respecto a v19):\n  //   - DISWINE: el nombre se corta en la unidad SEGUIDA de la estructura de\n  //     columnas (UNIDAD  Pres  Cant  PRECIO), no en la primera palabra-unidad.\n  //     Así BOT/EST/EXT dentro del nombre (ej. \"GIN APOSTOLES BOT SERIGRAFIADA\",\n  //     \"BALLANTINES FIN 12 X 700 EST AZUL\", \"FEDERICO DE ALVEAR EXT BRUT...\")\n  //     ya NO cortan el nombre. Pres/Cant aceptan decimales (ej. \"1,75\") para no\n  //     perder VODKA CRYSTAL HEAD 1,75. Trae nombre COMPLETO + precio; descarta\n  //     los productos sin precio (0,00). 756 productos validados contra el PDF.\n  //   - Marcador de versión en la salida: p.code_ver = \"v20\" y p.sas_ver = \"v6\".\n  //\n  // CAMBIO v22 (respecto a v21):\n  //   - SAS reescrito a v7. El PDF nuevo (NAVE 7/6, lista de frutas y verduras)\n  //     viene en 2 columnas (izq/der) por renglón y pega la unidad al kg/nombre\n  //     (kgCAJON, PUERROPAQ, HUEVOMAPLE). La regex anterior usaba \\b y por eso\n  //     se perdía casi todo (solo 2 productos). v7:\n  //       * detecta la unidad aunque venga pegada (sin \\b), validando que NO\n  //         venga pegada a un dígito (24PAQ / 48PAQ son parte del nombre, no CANT);\n  //       * reconstruye la variedad que quedó sin su CANT en la línea siguiente\n  //         (ej. \"AJO MEDIANO 6 kg\" + \"RISTRA $25.000,00 ...\");\n  //       * un producto por CADA unidad del renglón; precio = primer $ después de\n  //         la unidad hasta la siguiente unidad; descarta los que no tienen precio;\n  //       * autodetecta formato de precio AR (12.000,00) y US (12,000.00).\n  //     70 productos validados contra el PDF (44 columna izq + 26 columna der).\n  //   - Marcador de versión en la salida: p.code_ver = \"v22\" y p.sas_ver = \"v7\".\n  //\n  // CAMBIO v24 (respecto a v23):\n  //   - MUGE: se ELIMINA la tabla fija de nombres y precios (mugeLista).\n  //\n  // CAMBIO v25 (respecto a v24):\n  //   - MUGE: NO se parsea por texto. El layout de 2 columnas no es recuperable\n  //     desde el texto plano (Local 02 nombre/precio). Se fuerza el fallback a IA\n  //     (products vacio -> fallback:true) y en \"Prep Gemini\" se adjunta el PDF\n  //     como archivo para que Gemini lo lea por columnas. NO se declara nada.\n  //   - Marcador de versión en la salida: p.code_ver = \"v25\" y p.sas_ver = \"v7\".\n  //\n  // CAMBIO v26 (respecto a v25):\n  //   - MUGE: vuelve a TABLA FIJA (nombre + precio declarados a mano), con los\n  //     precios de la lista del 16/06/2026. MANTENIMIENTO MANUAL: hay que\n  //     actualizar esos montos cada vez que Muge cambie la lista. Validado 56/56.\n  //   - Marcador de versión en la salida: p.code_ver = \"v26\" y p.sas_ver = \"v7\".\n  //\n  // CAMBIO v27 (respecto a v26):\n  //   - AVICOLA: ahora toma el PRIMER $ de cada renglon (columna PRECIOS, la del\n  //     \"+ IVA\") en vez del ultimo (columna FINAL). Si un renglon tiene un solo\n  //     precio, no cambia nada. De paso arregla los HUEVOS (toma 2093.66 y ya no\n  //     se come la barra del 76.000/38.000). NOTA: la columna PRECIOS trae\n  //     centavos (3619.91) y parsePrice los redondea (3620); si necesitás el\n  //     valor con decimales hay que tocar parsePrice para Avicola.\n  //   - Marcador de versión en la salida: p.code_ver = \"v27\" y p.sas_ver = \"v7\".\n  //\n  // CAMBIO v28 (respecto a v27):\n  //   - AVICOLA: excepcion por producto. \"POLLOS 8,9,10,11\" toma la columna FINAL\n  //     (ultimo $); el resto sigue tomando PRECIOS (primer $). La excepcion se\n  //     controla con avicFinalRe; NO se declara precio, solo cambia de columna.\n  //   - Marcador de versión en la salida: p.code_ver = \"v28\" y p.sas_ver = \"v7\".\n  //\n  // CAMBIO v30 (respecto a v29):\n  //   - MUGE: actualizacion de precios segun lista MUGE_V29006.pdf.\n  //     Cambios: ASADO KING 8.250->8.025, ENTRAÑA 51.305->48.860,\n  //     PALETA 12.520->12.950. Validado 56/56.\n  //   - Marcador de versión en la salida: p.code_ver = \"v30\" y p.sas_ver = \"v7\".\n  // ============================================\n  \n  var input = $input.first().json || {};\n  var inputText = input.text || input.data || \"\";\n  var proveedorDetectado = input.proveedor || \"Desconocido\";\n  var tipoArchivo = input.tipo_archivo || \"\";\n  var fileNameOriginal = input.file_name_original || input.file_name || \"\";\n  \n  inputText = String(inputText || \"\")\n    .replace(/🔴/g, \" \")\n    .replace(/•/g, \" \")\n    .replace(/●/g, \" \")\n    .replace(/▪/g, \" \")\n    .replace(/►/g, \" \")\n    .replace(/\\t/g, \" \")\n    .replace(/\\r/g, \"\")\n    .replace(/[ ]{2,}/g, \" \")\n    .trim();\n  \n  var rawLines = inputText.split(\"\\n\");\n  var products = [];\n  // v23: si \"proveedor\" llega vacio/Desconocido, usar tambien el nombre del archivo\n  // para detectar al proveedor (ej. proveedor=\"\" pero file_name_original=\"SAS.pdf\").\n  var pLow = (proveedorDetectado + \" \" + fileNameOriginal).toLowerCase();\n  var txt = inputText;\n  \n  // === FUNCIONES UTILITARIAS ===\n  \n  function parsePrice(raw) {\n    if (!raw) return null;\n    raw = String(raw).trim().replace(/^\\$\\s*/, '').replace(/\\$\\s*$/, '').trim();\n    if (raw.indexOf('/') !== -1) raw = raw.split('/')[0];\n  \n    if (/^\\d{1,3}(,\\d{3})+\\.\\d+$/.test(raw)) return Math.round(parseFloat(raw.replace(/,/g, '')));\n    if (/^\\d{1,3}(\\.\\d{3})+$/.test(raw)) return Math.round(parseFloat(raw.replace(/\\./g, '')));\n    if (/^\\d+\\.\\d{1,2}$/.test(raw)) return Math.round(parseFloat(raw));\n    if (/^\\d{1,3}(\\.\\d{3})+,\\d{1,2}$/.test(raw)) return Math.round(parseFloat(raw.replace(/\\./g, '').replace(',', '.')));\n    if (/,\\d{1,2}$/.test(raw)) return Math.round(parseFloat(raw.replace(/\\./g, '').replace(',', '.')));\n    if (/^\\d+$/.test(raw)) return parseInt(raw, 10);\n  \n    var cleaned = raw.replace(/\\./g, '').replace(',', '.');\n    var val = parseFloat(cleaned);\n    return isNaN(val) ? null : Math.round(val);\n  }\n  \n  function detectUnit(line, afterPrice, nombre) {\n    var u = \"un\";\n  \n    if (afterPrice) {\n      if (/X\\s*KG|X\\s*KILO|POR\\s*KILO|PRECIO\\s*X\\s*KILO/i.test(afterPrice)) u = \"kg\";\n      else if (/DOC/i.test(afterPrice)) u = \"doc\";\n    }\n  \n    if (/\\d+\\s*Kg\\.?/i.test(nombre)) u = \"kg\";\n    if (/Caja\\s+\\d+\\s*Kg/i.test(nombre)) u = \"caja\";\n    if (/\\d+[/,]\\d+\\s*[Dd]oc/i.test(nombre)) u = \"doc\";\n  \n    return u;\n  }\n  \n  function cleanName(n) {\n    n = String(n || \"\");\n    n = n.replace(/\\s+\\d+[/,]?\\d*\\s*Kg\\.?\\s*$/i, '');\n    n = n.replace(/\\s+Caja\\s+\\d+\\s*Kg\\.?\\s*$/i, '');\n    n = n.replace(/\\s+\\d+[/,]\\d+\\s*[Dd]oc\\.?\\s*$/i, '');\n    n = n.replace(/\\.\\s*$/, '').trim();\n    return n;\n  }\n  \n  // Parser genérico SOLO como apoyo para Gemini\n  function genericParseByPrice(lines, proveedor) {\n    var out = [];\n    var seen = {};\n  \n    for (var i = 0; i < lines.length; i++) {\n      var line = String(lines[i] || \"\").trim();\n      if (!line || line.length < 4) continue;\n      if (skipRe.test(line)) continue;\n      if (/^(codigo|código|producto|descripcion|descripción|precio|unidad|cantidad|rubro|vigencia|oferta)\\b/i.test(line)) continue;\n  \n      var priceMatches = [];\n      var endRe = /\\$?\\s*([\\d]{1,3}(?:[.,]\\d{3})*(?:[.,]\\d{1,2})?|[\\d]+)\\s*$/g;\n      var m;\n      while ((m = endRe.exec(line)) !== null) {\n        priceMatches.push({ match: m[0], val: m[1], idx: m.index });\n      }\n  \n      if (priceMatches.length === 0) {\n        var anyRe = /\\$?\\s*([\\d]{1,3}(?:[.,]\\d{3})*(?:[.,]\\d{1,2})?|[\\d]+)/g;\n        while ((m = anyRe.exec(line)) !== null) {\n          priceMatches.push({ match: m[0], val: m[1], idx: m.index });\n        }\n      }\n  \n      if (priceMatches.length === 0) continue;\n  \n      var last = priceMatches[priceMatches.length - 1];\n      var rawPrecio = last.val;\n      var precio = parsePrice(rawPrecio);\n      if (!precio || precio <= 0) continue;\n  \n      var nombre = line.slice(0, last.idx).trim();\n  \n      nombre = nombre\n        .replace(/^\\d{3,}\\s+/, '')\n        .replace(/\\s{2,}/g, ' ')\n        .replace(/^[\\W_]+/, '')\n        .trim();\n  \n      if (!nombre || nombre.length < 3) continue;\n  \n      var afterPrice = line.substring(last.idx + last.match.length).trim();\n      var unidad = detectUnit(line, afterPrice, nombre);\n      nombre = cleanName(nombre);\n  \n      var key = (nombre + \"|\" + precio).toLowerCase();\n      if (seen[key]) continue;\n      seen[key] = true;\n  \n      out.push({\n        producto: nombre,\n        precio: precio,\n        unidad: unidad || \"un\",\n        proveedor: proveedor\n      });\n    }\n  \n    return out;\n  }\n  \n  // === RECONSTRUIR LÍNEAS PARTIDAS ===\n  var presPriceLineRe = /^((?:Caja\\s+)?\\d+(?:[\\/,]\\d+)?\\s*(?:Kg|doc|un|lt)s?\\.?)\\s+\\$/i;\n  var presOnlyLineRe = /^((?:Caja\\s+)?\\d+(?:[\\/,]\\d+)?\\s*(?:Kg|doc|un|lt)s?\\.?)$/i;\n  \n  var lines = [];\n  var i = 0;\n  while (i < rawLines.length) {\n    var line = rawLines[i].trim();\n    if (!line) { i++; continue; }\n  \n    if (i + 2 < rawLines.length && line.indexOf('$') === -1) {\n      var next1 = rawLines[i + 1].trim();\n      var next2 = rawLines[i + 2].trim();\n      if (presPriceLineRe.test(next1) && /^\\$/.test(next2)) {\n        lines.push(line + \" | \" + next1 + \" \" + next2);\n        i += 3;\n        continue;\n      }\n      if (presOnlyLineRe.test(next1) && /^\\$/.test(next2)) {\n        lines.push(line + \" | \" + next1 + \" \" + next2);\n        i += 3;\n        continue;\n      }\n    }\n  \n    if (line.endsWith('$') && i + 1 < rawLines.length) {\n      var next = rawLines[i + 1].trim();\n      if (/^[\\d.,]+$/.test(next.replace(/\\s/g, ''))) {\n        lines.push(line + \" \" + next);\n        i += 2;\n        continue;\n      }\n    }\n  \n    if (i + 1 < rawLines.length) {\n      var nextA = rawLines[i + 1].trim();\n      if (nextA === '$' && i + 2 < rawLines.length) {\n        var nextB = rawLines[i + 2].trim();\n        if (/^[\\d.,]+$/.test(nextB.replace(/\\s/g, ''))) {\n          lines.push(line + \" $ \" + nextB);\n          i += 3;\n          continue;\n        }\n      }\n    }\n  \n    if (i + 1 < rawLines.length && line.indexOf('$') === -1 && line.length >= 3) {\n      var nextLine = rawLines[i + 1].trim();\n      if (/^\\$\\s*[\\d.,]+/.test(nextLine)) {\n        lines.push(line + \" \" + nextLine);\n        i += 2;\n        continue;\n      }\n    }\n  \n    lines.push(line);\n    i++;\n  }\n  \n  // === PATRONES A IGNORAR ===\n  // FIX: agregado IMPORTANTE[:\\s] para filtrar la nota al pie de Fura\n  var skipRe = /^(CALLE\\s|DEPARTAMENTO\\s+DE|REPARTO\\s|WHATSAPP|CONDICION\\s+DE|PRECIOS\\s+SUJETOS|IMPORTANTE[:\\s]|info@|www\\.|https?:|tel:|fax:|LISTA\\s+DE\\s+PRECIOS\\s*$|ESTA\\s+LISTA|FECHA\\s+DE\\s+VIGENCIA|\\d+\\/\\d+\\/\\d+\\s*$|HOJA\\s+\\d|MONTO\\s+IVA|SUBTOTAL:|DESCUENTO:|^TOTAL:)/i;\n  var catRe = /^(MARISCOS\\s+CONGELADOS|PESCADOS\\s+CONGELADOS|PRODUCTOS\\s+REBOZADOS|FILETS?\\s+VARIOS|ADEREZOS\\s+Y\\s+SALSAS)\\s*$/i;\n  \n  // === IDENTIFICAR PROVEEDOR Y EJECUTAR PARSER DIRECTO ===\n  var proveedorMapeado = false;\n  \n  // ======= ALYSER =======\n  if (pLow.indexOf(\"alyser\") !== -1) {\n    proveedorMapeado = true;\n    var re = /^[^\\d]*(\\d{6,})\\s+(.+?)\\s+(BID|CAJ|BOT|BOL|LAT|UNI|PAQ|KG|BAL|GAR|FRA|SAC|PIL|POT|POM|MOL|UN|PAC)\\s+\\$\\s*([\\d.,]+)/;\n    for (i = 0; i < lines.length; i++) {\n      line = lines[i].trim();\n      if (!line || line.length < 10 || skipRe.test(line)) continue;\n      var m0 = line.match(re);\n      if (m0) {\n        var p0 = parsePrice(m0[4]);\n        if (p0 && p0 > 0) products.push({ producto: m0[2].trim(), precio: p0, unidad: m0[3].toLowerCase(), proveedor: \"Alyser\" });\n      }\n    }\n  }\n  \n  // ======= BERARDI =======\n  else if (pLow.indexOf(\"berardi\") !== -1) {\n    proveedorMapeado = true;\n    var berSkipRe = /^(Fecha\\s+actual|Código|Codigo|REBOZADOS|RETAIL|Lista\\s+de\\s+Precios|^Detalle$|^Unidad$|^Línea$|^Precio$)/i;\n    var berRe = /^(\\d{6})\\s+(.+?)\\s+(KG|KILO|UNID|UN|kg|kilo)\\s+(.+?)\\s*\\$\\s*([\\d.,]+)\\s*$/i;\n    var berSimpleRe = /^(\\d{6})\\s+(.+?)\\s+(KG|KILO|UNID|UN|kg|kilo)\\s*\\$\\s*([\\d.,]+)\\s*$/i;\n    var berKiloRe = /^(\\d{6})\\s+(.+?)\\s+KILO\\s*\\$\\s*([\\d.,]+)\\s*$/i;\n  \n    for (i = 0; i < lines.length; i++) {\n      line = lines[i].trim();\n      if (!line || line.length < 10 || berSkipRe.test(line)) continue;\n      if (/^\\$0\\.00$/.test(line)) continue;\n  \n      var mBer = line.match(berRe);\n      if (mBer) {\n        var pBer = parsePrice(mBer[5]);\n        if (pBer && pBer > 0) {\n          products.push({ producto: mBer[2].trim(), precio: pBer, unidad: mBer[3].toLowerCase(), proveedor: proveedorDetectado });\n        }\n        continue;\n      }\n  \n      var mBerS = line.match(berSimpleRe);\n      if (mBerS) {\n        var pBerS = parsePrice(mBerS[4]);\n        if (pBerS && pBerS > 0) {\n          products.push({ producto: mBerS[2].trim(), precio: pBerS, unidad: mBerS[3].toLowerCase(), proveedor: proveedorDetectado });\n        }\n        continue;\n      }\n  \n      var mBerK = line.match(berKiloRe);\n      if (mBerK) {\n        var pBerK = parsePrice(mBerK[3]);\n        if (pBerK && pBerK > 0) {\n          products.push({ producto: mBerK[2].trim(), precio: pBerK, unidad: \"kg\", proveedor: proveedorDetectado });\n        }\n      }\n    }\n  }\n  \n  // ======= CABESA =======\n  else if (pLow.indexOf(\"cabesa\") !== -1) {\n    proveedorMapeado = true;\n    var reA = /^(.+?)\\s+(\\d+)\\s+([\\d.,]+)\\$\\s*$/;\n    var reB = /^(.+?)\\s+(\\d+)\\s+\\$\\s*([\\d.,]+)/;\n    for (i = 0; i < lines.length; i++) {\n      line = lines[i].trim();\n      if (!line || line.length < 5 || line.indexOf(\"PRODUCTOS\") !== -1 || line.indexOf(\"PRECIO\") !== -1) continue;\n      var m1 = line.match(reA) || line.match(reB);\n      if (m1) {\n        var p1 = parsePrice(m1[3]);\n        if (p1 && p1 > 0 && m1[1].trim().length > 3) {\n          products.push({ producto: m1[1].trim(), precio: p1, unidad: \"un\", proveedor: \"Cabesa\" });\n        }\n      }\n    }\n  }\n  \n  // ======= DELICO =======\n  else if (pLow.indexOf(\"delico\") !== -1) {\n    proveedorMapeado = true;\n  \n    for (let i = 0; i < lines.length; i++) {\n      let line = lines[i].trim();\n  \n      if (!line || line.length < 10) continue;\n      if (/^categoria|descripcion|uxb|bulto|unidad/i.test(line)) continue;\n  \n      let parts = line.split(/\\s{2,}|\\t+/).map(p => p.trim()).filter(Boolean);\n  \n      if (parts.length < 4) continue;\n  \n      let rawPrecio = parts[parts.length - 1];\n      let precio = parsePrice(rawPrecio);\n  \n      if (!precio || precio <= 0) continue;\n  \n      let nombre = parts.slice(0, parts.length - 3).join(\" \").trim();\n  \n      if (!nombre || nombre.length < 3) continue;\n  \n      products.push({\n        producto: nombre,\n        precio: precio,\n        unidad: \"un\",\n        proveedor: \"Delico\"\n      });\n    }\n  }\n  // ======= DBA SPIRITS =======\n  else if (\n    pLow.includes(\"dba\") &&\n    fileNameOriginal.toLowerCase().includes(\"spirit\")\n  ) {\n    proveedorMapeado = true;\n  \n    function parsePrecioDBA(raw) {\n      if (!raw) return null;\n  \n      raw = String(raw)\n        .replace(/\\$/g, \"\")\n        .replace(/\\s/g, \"\")\n        .trim();\n  \n      if (/^\\d{1,3}(,\\d{3})+$/.test(raw)) {\n        return parseInt(raw.replace(/,/g, \"\"), 10);\n      }\n  \n      if (/^\\d+$/.test(raw)) {\n        return parseInt(raw, 10);\n      }\n  \n      return null;\n    }\n  \n    var unidadRe = /^(bot|caja|caj|lata|pet|bid|tetra|petaca)$/i;\n    var medidaRe = /^\\d+(?:[.,]\\d+)?\\s*(ml|ML|lt|LT|lts|LTS|kg|KG|gr|GR|cc|CC)$/i;\n    var precioRe = /^([\\d,]+)\\s*\\$$/;\n  \n    var skipReDBA = /^(LISTA DE PRECIOS|DBA Spirits|MARZO 2025ABRIL 2026|ABRIL 2026|Todos los precios incluyen IVA|PRODUCTOS EST CANT PRECIO|Vigencia|APERITIVOS|WHISKY|SCOTCH BLEND WHISKY|IRISH WHISKEY|MALT WHISKY|AMERICAN WHISKEY|GIN|MARKET|MINIATURAS|CHAMPAGNE|ESPUMANTE|ACEITE|GASTRONOMIA|COOLER|COGNAC|BRANDY|GINEBRA|GENEROSO|PISCO|VODKA|TEQUILA MEZCAL|GRAPPA|LICORES|RON|SIDRA|CACHACA|GRANADINA|CERVEZA|ENERGIZANTE|AGUA GASEOSA|JUGO PULPA|BAG IN|BOX|PROTECCION|SAKE|IMPORTADOS|NACIONALES|ARTESANALES|PERUANOS|CHILENOS|IMPORTADOS PREMIUM|ESTUCHERIA)$/i;\n  \n    for (var i = 0; i < rawLines.length; i++) {\n      var producto = String(rawLines[i] || \"\").trim();\n  \n      if (!producto) continue;\n      if (skipReDBA.test(producto)) continue;\n      if (unidadRe.test(producto)) continue;\n      if (medidaRe.test(producto)) continue;\n      if (precioRe.test(producto)) continue;\n  \n      var unidad = \"\";\n      var medida = \"\";\n      var precio = null;\n  \n      var prodConUnidad = producto.match(/^(.+?)\\s+(bot|caja|caj|lata|pet|bid|tetra|petaca)$/i);\n      if (prodConUnidad) {\n        producto = prodConUnidad[1].trim();\n        unidad = prodConUnidad[2].toLowerCase();\n      }\n  \n      for (var j = i + 1; j < Math.min(i + 6, rawLines.length); j++) {\n        var linea = String(rawLines[j] || \"\").trim();\n        if (!linea) continue;\n  \n        if (!unidad && unidadRe.test(linea)) {\n          unidad = linea.toLowerCase();\n          continue;\n        }\n  \n        if (!medida && medidaRe.test(linea)) {\n          medida = linea;\n          continue;\n        }\n  \n        var precioMatch = linea.match(precioRe);\n        if (precioMatch) {\n          precio = parsePrecioDBA(precioMatch[1]);\n          i = j;\n          break;\n        }\n  \n        if (\n          linea.length > 5 &&\n          !unidadRe.test(linea) &&\n          !medidaRe.test(linea) &&\n          !precioRe.test(linea) &&\n          !skipReDBA.test(linea)\n        ) {\n          break;\n        }\n      }\n  \n      if (!producto || producto.length < 3) continue;\n      if (!unidad || !medida || !precio || precio <= 0) continue;\n  \n      products.push({\n        producto: producto + \" \" + medida,\n        precio: precio,\n        unidad: unidad,\n        proveedor: \"DBA Spirits\"\n      });\n    }\n  }\n  // ======= DBA WINES =======\n  else if (\n    pLow.includes(\"dba\") &&\n    fileNameOriginal.toLowerCase().includes(\"wine\")\n  ) {\n    proveedorMapeado = true;\n  \n    function parsePrecioDBA(raw) {\n      if (!raw) return null;\n  \n      raw = String(raw)\n        .replace(/\\$/g, \"\")\n        .replace(/\\s/g, \"\")\n        .trim();\n  \n      if (/^\\d{1,3}(,\\d{3})+$/.test(raw)) {\n        return parseInt(raw.replace(/,/g, \"\"), 10);\n      }\n  \n      if (/^\\d{1,3}(,\\d{3})+$/.test(raw)) {\n        return parseInt(raw.replace(/,/g, \"\"), 10);\n      }\n  \n      if (/^\\d+$/.test(raw)) {\n        return parseInt(raw, 10);\n      }\n  \n      return null;\n    }\n  \n    var unidadRe = /^(bot|caja|caj|lata|pet|bid|tetra|petaca)$/i;\n    var medidaRe = /^\\d+(?:[.,]\\d+)?\\s*(ml|ML|lt|LT|lts|LTS|kg|KG|gr|GR|cc|CC)$/i;\n    var precioRe = /^([\\d,]+)\\s*\\$$/;\n  \n    var skipReDBA = /^(LISTA DE PRECIOS|DBA Wines|#N\\/D|ABRIL 2026|Todos los precios incluyen IVA|PRODUCTOS EST CANT PRECIO|Vigencia|PROMOCION|IMPORTADOS|NACIONALES|ARTESANALES|ESTUCHERIA|champagne|espumante|aceite|VINOS|COCKTAILS)$/i;\n  \n    for (var i = 0; i < rawLines.length; i++) {\n      var producto = String(rawLines[i] || \"\").trim();\n  \n      if (!producto) continue;\n      if (skipReDBA.test(producto)) continue;\n      if (unidadRe.test(producto)) continue;\n      if (medidaRe.test(producto)) continue;\n      if (precioRe.test(producto)) continue;\n  \n      var unidad = \"\";\n      var medida = \"\";\n      var precio = null;\n  \n      var prodConUnidad = producto.match(/^(.+?)\\s+(bot|caja|caj|lata|pet|bid|tetra|petaca)$/i);\n      if (prodConUnidad) {\n        producto = prodConUnidad[1].trim();\n        unidad = prodConUnidad[2].toLowerCase();\n      }\n  \n      for (var j = i + 1; j < Math.min(i + 6, rawLines.length); j++) {\n        var linea = String(rawLines[j] || \"\").trim();\n        if (!linea) continue;\n  \n        if (!unidad && unidadRe.test(linea)) {\n          unidad = linea.toLowerCase();\n          continue;\n        }\n  \n        if (!medida && medidaRe.test(linea)) {\n          medida = linea;\n          continue;\n        }\n  \n        var precioMatch = linea.match(precioRe);\n        if (precioMatch) {\n          precio = parsePrecioDBA(precioMatch[1]);\n          i = j;\n          break;\n        }\n  \n        if (\n          linea.length > 5 &&\n          !unidadRe.test(linea) &&\n          !medidaRe.test(linea) &&\n          !precioRe.test(linea)\n        ) {\n          break;\n        }\n      }\n  \n      if (!producto || producto.length < 3) continue;\n      if (!unidad || !medida || !precio || precio <= 0) continue;\n  \n      products.push({\n        producto: producto + \" \" + medida,\n        precio: precio,\n        unidad: unidad,\n        proveedor: \"DBA Wines\"\n      });\n    }\n  }\n  \n  // ======= DISWINE =======\n  // Trae el nombre del producto COMPLETO (con su cantidad y medida tal como\n  // vienen en el nombre, en cualquier orden) + el precio. Descarta los que no\n  // tienen precio (0,00).\n  // El nombre se corta en la unidad SEGUIDA de la estructura de columnas\n  // (UNIDAD  Pres  Cant  PRECIO), no en la primera palabra-unidad, para que\n  // BOT/EST/EXT dentro del nombre no lo corten antes de tiempo. Pres/Cant\n  // aceptan decimales (ej. \"1,75\").\n  else if (pLow.indexOf(\"diswine\") !== -1) {\n    proveedorMapeado = true;\n  \n    var disColRe = /\\s+(Bot|BOT|bot|bOT|Est|est|EST|EXT|LAT|lat|Pet|PET|BIB|PaQ|Paq|pack|CAJ)\\s+[\\d.,]+(?:\\s+[\\d.,]+)?\\s+([\\d.]+,\\d{2})\\s*$/;\n    var disSkipRe = /^(PRODUCTOS\\s+EN\\s+ROJO|Producto\\s+Est|Precio\\s*$)/i;\n  \n    for (i = 0; i < lines.length; i++) {\n      line = lines[i].trim();\n      if (!line || line.length < 8 || disSkipRe.test(line)) continue;\n  \n      var mDis = line.match(disColRe);\n      if (!mDis) continue;\n  \n      var nombreD = line.substring(0, mDis.index).trim();\n      var pD = parsePrice(mDis[2]);\n  \n      if (!pD || pD <= 0 || nombreD.length < 3) continue;\n  \n      products.push({ producto: nombreD, precio: pD, unidad: \"bot\", proveedor: \"Diswine\" });\n    }\n  }\n  \n  // ======= LA MANSA =======\n  else if (pLow.indexOf(\"mansa\") !== -1 || pLow.indexOf(\"milk\") !== -1) {\n    proveedorMapeado = true;\n    var mansaSkipRe = /^(LISTA\\s+DE\\s+PRECIOS|Casa\\s+Central|Av\\.\\s*Gaona|FECHA\\s+DE\\s+VIG|HOJA\\s+\\d|Milk\\s+[Ww]orld|Kg\\/PIEZA|\\$\\s*FINAL|MOZZARELLA\\s+\"|QUESOS?\\s+|CREMA\\s+\"|MANTECA\\s+\"|FIAMBRES|JAMONES|ACEITUNAS|ACEITES|TAPAS\\s+PARA|TOMATES|DULCES|LECHES|ESPECIAS|CONDIMENTOS|ESTA\\s+LISTA|\\d{2}[\\/-]\\d{2}[\\/-]\\d{2,4})/i;\n    var mansaCodeStartRe = /^([A-Z][A-Z0-9]*(?:\\s+\\d+)?)\\s+(.*)/;\n    var mansaCodeOnlyRe = /^[A-Z][A-Z0-9]*(?:\\s+\\d+)?$/;\n    for (i = 0; i < rawLines.length; i++) {\n      var ml = rawLines[i].trim();\n      if (!ml || mansaSkipRe.test(ml)) continue;\n      var codeOnly = mansaCodeOnlyRe.test(ml);\n      var codeStart = ml.match(mansaCodeStartRe);\n      if (!codeOnly && !codeStart) continue;\n  \n      var nombreM = \"\";\n      var searchFrom = i + 1;\n  \n      if (codeOnly) {\n        if (searchFrom < rawLines.length) {\n          var nextL = rawLines[searchFrom].trim();\n          if (nextL && !/^[\\d.,]+\\$$/.test(nextL) && !/^\\d+[,.]?\\d*$/.test(nextL) && !mansaSkipRe.test(nextL)) {\n            nombreM = nextL;\n            searchFrom++;\n          }\n        }\n      } else if (codeStart) {\n        nombreM = codeStart[2].trim();\n      }\n  \n      if (!nombreM || nombreM.length < 2) continue;\n  \n      var inlinePriceM = nombreM.match(/([\\d.,]+)\\$\\s*$/);\n      if (inlinePriceM) {\n        var pInline = parsePrice(inlinePriceM[1]);\n        nombreM = nombreM.substring(0, nombreM.length - inlinePriceM[0].length).trim();\n        var kgInName = nombreM.match(/\\s+(\\d+[,.]?\\d*)\\s*$/);\n        var kgInline = \"?\";\n        if (kgInName) {\n          kgInline = kgInName[1];\n          nombreM = nombreM.substring(0, nombreM.length - kgInName[0].length).trim();\n        }\n        if (pInline && pInline > 0 && nombreM.length > 2) {\n          products.push({ producto: nombreM, precio: pInline, unidad: kgInline + \" kg\", proveedor: \"La Mansa\" });\n        }\n        continue;\n      }\n  \n      var mansaKg = null, mansaPrice = null;\n      for (var mj = searchFrom; mj < Math.min(searchFrom + 4, rawLines.length); mj++) {\n        var mnl = rawLines[mj].trim();\n        if (!mnl) continue;\n        if (mansaSkipRe.test(mnl)) break;\n        var priceM = mnl.match(/^([\\d.,]+)\\$$/);\n        if (priceM) {\n          mansaPrice = parsePrice(priceM[1]);\n          i = mj;\n          break;\n        }\n        if (/^\\d+[,.]?\\d*$/.test(mnl) && !mansaKg) mansaKg = mnl;\n        if (mansaCodeOnlyRe.test(mnl) || mansaCodeStartRe.test(mnl)) break;\n      }\n  \n      if (!mansaPrice || mansaPrice <= 0) continue;\n  \n      if (!mansaKg) {\n        var kgM = nombreM.match(/\\s+(\\d+[,.]?\\d*)\\s*$/);\n        if (kgM) {\n          mansaKg = kgM[1];\n          nombreM = nombreM.substring(0, nombreM.length - kgM[0].length).trim();\n        }\n      }\n  \n      if (!mansaKg) mansaKg = \"?\";\n      if (nombreM.length < 2) continue;\n      products.push({ producto: nombreM, precio: mansaPrice, unidad: mansaKg + \" kg\", proveedor: \"La Mansa\" });\n    }\n  }\n  \n  // ======= MUGE =======\n  // v26: TABLA FIJA (declarada a mano). El PDF de Muge tiene layout de 2 columnas\n  // que al extraerlo plano queda desordenado y no se puede aparear nombre/precio\n  // de forma confiable por texto. Por eso se declaran nombre + precio aca.\n  //\n  // !!! IMPORTANTE - MANTENIMIENTO MANUAL !!!\n  // Estos precios son los de la lista MUGE_V29006.pdf. CADA VEZ que Muge mande una\n  // lista nueva con precios distintos, HAY QUE ACTUALIZAR esta tabla a mano. Si no\n  // se actualiza, Muge va a seguir cargando estos montos viejos aunque el PDF traiga\n  // otros. (Validado 56/56 contra MUGE_V29006.pdf.)\n  else if (pLow.indexOf(\"muge\") !== -1) {\n    proveedorMapeado = true;\n\n    var mugeSeen = {};\n\n    function mugePush(nombre, precio) {\n      nombre = String(nombre || \"\").replace(/\\s{2,}/g, \" \").trim();\n      if (!nombre || nombre.length < 3) return;\n      if (!precio || precio < 1000) return;\n      var key = (nombre + \"|\" + precio).toLowerCase();\n      if (mugeSeen[key]) return;\n      mugeSeen[key] = true;\n      products.push({ producto: nombre, precio: precio, unidad: \"kg\", proveedor: \"Muge\" });\n    }\n\n    var mugeLista = [\n      [\"PARRILLERO\", \"17.790\"],\n      [\"ASADO A 12 COSTILLAS\", \"16.645\"],\n      [\"ASADO A 10 COSTILLAS\", \"18.380\"],\n      [\"ASADO A 7 COSTILLAS\", \"31.535\"],\n      [\"ASADO A 5 COSTILLAS\", \"37.915\"],\n      [\"ASADO C/HUESO (HACHA)\", \"14.175\"],\n      [\"ASADO KING\", \"8.025\"],\n      [\"BIFE ANCHO SIN TAPA\", \"38.205\"],\n      [\"BIFE ANGOSTO A 9 COSTILLAS\", \"15.580\"],\n      [\"BIFE ANGOSTO A 4 COSTILLAS\", \"15.055\"],\n      [\"BIFE ANGOSTO CON CORDON\", \"27.590\"],\n      [\"BIFE TOMAHAWK\", \"26.585\"],\n      [\"BOLA DE LOMO\", \"13.580\"],\n      [\"BOLA DE LOMO FETEADA\", \"14.640\"],\n      [\"CARNE PICADA\", \"11.125\"],\n      [\"COLITA DE CUADRIL\", \"16.885\"],\n      [\"CUADRADA\", \"13.580\"],\n      [\"CUADRADA FETEADA\", \"14.640\"],\n      [\"CUADRIL CON TAPA\", \"15.330\"],\n      [\"CUADRIL FETEADO\", \"16.070\"],\n      [\"CUADRIL SIN TAPA\", \"16.225\"],\n      [\"ENTRAÑA\", \"48.860\"],\n      [\"ENTRAÑA F\", \"21.910\"],\n      [\"FALDA SIN HUESO\", \"9.230\"],\n      [\"GARRON\", \"10.485\"],\n      [\"GRASA ENFRIADA\", \"2.745\"],\n      [\"LOMO CON CORDON\", \"37.080\"],\n      [\"LOMO C/HUESO PORCIONADO\", \"38.965\"],\n      [\"LOMO SIN CORDON\", \"42.050\"],\n      [\"MATAMBRE\", \"13.460\"],\n      [\"MARUCHA\", \"17.015\"],\n      [\"NALGA CON TAPA\", \"13.795\"],\n      [\"NALGA FETEADA\", \"16.980\"],\n      [\"NALGA SIN TAPA\", \"15.915\"],\n\n      [\"OSOBUCO\", \"9.460\"],\n      [\"OSOBUCO FETEADO\", \"10.155\"],\n      [\"OSOBUCO PIE DE REY\", \"11.825\"],\n      [\"PALETA\", \"12.950\"],\n      [\"PECETO\", \"14.325\"],\n      [\"PECETO FETEADO\", \"16.450\"],\n      [\"PUNTA DE ASADO\", \"8.685\"],\n      [\"RACK DE OJO\", \"37.145\"],\n      [\"RECORTE\", \"7.290\"],\n      [\"ROAST BEEF\", \"12.520\"],\n      [\"TAPA DE ASADO CON GRANO\", \"11.965\"],\n      [\"TAPA DE BIFE ANCHO\", \"9.825\"],\n      [\"TAPA DE CUADRIL\", \"19.200\"],\n      [\"TAPA DE NALGA\", \"11.825\"],\n      [\"VACIO PULPON\", \"25.470\"],\n      [\"VACIO\", \"17.525\"],\n      [\"VACIO FINO\", \"42.020\"],\n\n      [\"CHINCHULIN\", \"3.460\"],\n      [\"RIÑON\", \"3.500\"],\n      [\"MOLLEJA DE DEGOLLADURA\", \"23.800\"],\n      [\"MONDONGO\", \"7.200\"],\n      [\"LENGUA\", \"8.700\"]\n    ];\n\n    for (var mi = 0; mi < mugeLista.length; mi++) {\n      var nombre = mugeLista[mi][0];\n      var precio = parsePrice(mugeLista[mi][1]);\n      // solo se carga si el nombre aparece en el PDF (asi una lista que saque un\n      // producto no lo trae igual). Si querés cargar SIEMPRE los 56, sacá este if.\n      if (txt.toUpperCase().indexOf(nombre.toUpperCase()) !== -1) {\n        mugePush(nombre, precio);\n      }\n    }\n  }\n  \n  // ======= SOL DORADO =======\n  else if (pLow.indexOf(\"sol dorado\") !== -1) {\n    proveedorMapeado = true;\n    var sdRe = /^(.+?)\\s+(\\d{3,4})\\s+\\$([\\d.,]+)\\s*$/;\n    var sdSkipRe = /^(HOJALDRE\\s+Peso|CRIOLLA\\s*$|PASCUALINAS\\s*$|VARIOS\\s*$|LINEA\\s+TRADICIONAL)/i;\n    for (i = 0; i < lines.length; i++) {\n      var sdLine = lines[i].trim();\n      if (!sdLine || sdLine.length < 5 || sdSkipRe.test(sdLine)) continue;\n      var sdM = sdLine.match(sdRe);\n      if (!sdM) continue;\n      var sdNombre = sdM[1].trim();\n      var sdPeso = sdM[2];\n      var sdP = parsePrice(sdM[3]);\n      if (!sdP || sdP <= 0 || sdNombre.length < 3) continue;\n      products.push({ producto: sdNombre, precio: sdP, unidad: sdPeso + \"g\", proveedor: \"Sol Dorado\" });\n    }\n  }\n  \n  // ======= MOOP =======\n  else if (pLow.indexOf(\"moop\") !== -1) {\n    proveedorMapeado = true;\n    var moopSkipRe = /^(ARCUCCI|REPUBLICA|LYNCH|TEL:|papelera|PRESUPUESTO|N[ºo°]|FECHA:|RESPONSABLE|INICIO|SE[ÑN]OR|DOMICILIO|LOCALIDAD|CORREO|VENDEDOR|CONDICION|LUGAR|PLAZO|OBSERVACIONES|CTD|SUBTOTAL|DESCUENTO|MONTO|TOTAL:|Gracias|Generado|Descripcion|Cant\\.|Medida$|Precio\\s+Uni|^Desc$|^Sub\\s+Total|^IVA$|^\\s*X\\s*$)/i;\n    var moopPending = null, moopState = \"SCAN\";\n    for (var mi = 0; mi < rawLines.length; mi++) {\n      ml = rawLines[mi].trim();\n      if (!ml) continue;\n      if (moopSkipRe.test(ml)) {\n        moopState = \"SCAN\";\n        moopPending = null;\n        continue;\n      }\n      if (moopState === \"WAIT_PRICE\") {\n        var mnums = ml.match(/[\\d.,]+/g);\n        if (mnums && mnums.length >= 3) {\n          var mlast = mnums[mnums.length - 1];\n          var mp = parsePrice(mlast);\n          if (mp && mp > 0 && moopPending && moopPending.length > 3) {\n            products.push({ producto: moopPending, precio: mp, unidad: \"un\", proveedor: proveedorDetectado });\n          }\n        }\n        moopPending = null;\n        moopState = \"SCAN\";\n        continue;\n      }\n      if (moopState === \"WAIT_UNIT\") {\n        if (/^UNIDAD/i.test(ml)) {\n          moopState = \"WAIT_PRICE\";\n          continue;\n        }\n        moopState = \"SCAN\";\n        moopPending = null;\n      }\n      if (moopState === \"WAIT_QTY\") {\n        if (/^\\d+,\\d+\\s*$/.test(ml)) {\n          moopState = \"WAIT_UNIT\";\n          continue;\n        }\n      }\n      if (ml.endsWith(' -') || ml.endsWith(' - ') || / -$/.test(ml)) {\n        if (moopState === \"NAME\" && moopPending) moopPending += \" \" + ml.replace(/\\s*-\\s*$/, '').trim();\n        else moopPending = ml.replace(/\\s*-\\s*$/, '').trim();\n        moopState = \"WAIT_QTY\";\n        continue;\n      }\n      var mDashIdx = ml.indexOf(' - ');\n      if (mDashIdx > 5 && /[A-ZÁÉÍÓÚÜÑ\"(]/.test(ml)) {\n        moopPending = ml.substring(0, mDashIdx).trim();\n        moopState = \"WAIT_QTY\";\n        continue;\n      }\n      if (/[A-ZÁÉÍÓÚÜÑ\"(]/.test(ml) && ml.length > 5 && !/^\\d+,\\d+/.test(ml) && !/^UNIDAD/.test(ml)) {\n        moopPending = ml;\n        moopState = \"NAME\";\n        continue;\n      }\n    }\n  }\n  \n  // ======= CITARELLI =======\n  else if (pLow.indexOf(\"citarelli\") !== -1) {\n    proveedorMapeado = true;\n    var citRe = /(?:^|\\s)(\\d{3,6})\\s+([A-Z][A-Z0-9\\s\\/().,:;+&\\u00C0-\\u00DC-]+?)\\s+(\\d+)\\s+(?:X\\s+)?(\\d[\\d.,]+)\\s*$/;\n    for (i = 0; i < lines.length; i++) {\n      line = lines[i].trim();\n      if (!line || line.length < 10 || /^(Total|Rubro|Orden|Descrip|Proveedor|Vigente)/i.test(line)) continue;\n      var mCit = line.match(citRe);\n      if (mCit) {\n        var pCit = parsePrice(mCit[4]);\n        if (pCit && pCit > 0 && mCit[2].trim().length > 3) products.push({ producto: mCit[2].trim(), precio: pCit, unidad: \"un\", proveedor: \"Citarelli\" });\n      }\n    }\n  }\n  \n  // ======= DELITE =======\n  else if (pLow.indexOf(\"delite\") !== -1) {\n    proveedorMapeado = true;\n    if (txt.indexOf(\"PRECIO LISTA\") !== -1 && txt.indexOf(\"DTO\") !== -1) {\n      var delOfPriceRe = /([\\d.,]+)\\$/g;\n      for (i = 0; i < rawLines.length; i++) {\n        var dol = rawLines[i].trim();\n        if (!dol || dol.length < 10 || /^(PRODUCTO\\s+PRECIO)/i.test(dol)) continue;\n        if (dol.indexOf('%') === -1) continue;\n        var doPrices = [];\n        var dom;\n        while ((dom = delOfPriceRe.exec(dol)) !== null) doPrices.push({ val: dom[1], idx: dom.index });\n        delOfPriceRe.lastIndex = 0;\n        if (doPrices.length < 2) continue;\n        var doNombre = dol.substring(0, doPrices[0].idx).trim();\n        var doPrecio = parsePrice(doPrices[1].val);\n        if (doPrecio && doPrecio > 0 && doNombre.length > 3) products.push({ producto: doNombre, precio: doPrecio, unidad: \"un\", proveedor: \"Delite\" });\n      }\n    }\n    if (products.length === 0) {\n      var delPriceAfterRe = /([\\d.,]+)\\$/g;\n      var delPriceBeforeRe = /\\$\\s*([\\d.,]+)/g;\n      for (i = 0; i < lines.length; i++) {\n        line = lines[i].trim();\n        if (!line || line.length < 10 || /^(C.digo|Nombre|P\\.FINAL)/i.test(line)) continue;\n        var prices = [];\n        var md;\n        while ((md = delPriceAfterRe.exec(line)) !== null) { if (md[1] !== '-') prices.push({ val: md[1], idx: md.index }); }\n        delPriceAfterRe.lastIndex = 0;\n        if (prices.length < 2) {\n          prices = [];\n          while ((md = delPriceBeforeRe.exec(line)) !== null) { if (md[1] !== '-') prices.push({ val: md[1], idx: md.index }); }\n          delPriceBeforeRe.lastIndex = 0;\n        }\n        if (prices.length < 2) continue;\n        var codeM = line.match(/^(\\d{3,6})\\s+/);\n        if (!codeM) continue;\n        var nombreDel = line.substring(codeM[0].length, prices[0].idx).trim();\n        var pneto = parsePrice(prices[0].val);\n        if (pneto && pneto > 0 && nombreDel.length > 3) products.push({ producto: nombreDel, precio: pneto, unidad: \"un\", proveedor: \"Delite\" });\n      }\n    }\n  }\n  \n  // ======= ENTRE TODOS =======\n  else if (pLow.indexOf(\"entre todos\") !== -1) {\n    proveedorMapeado = true;\n    var etSkipRe = /^(LISTA\\s+DE\\s+PRECIOS|ARTICULO|PRODUCTO|PRECIO|VACUNO\\s+ENFRIADO|VACUNO\\s+CONGELADO|FRIGORIFICO|FRIGORÍFICO|ENTRE\\s+TODOS|Tel\\s|Av\\s|WhatsApp|www\\.|@|CP\\s|\\(\\*\\)|Los\\s+precios)/i;\n    var etRe = /^(.+?)\\s+([\\d]{1,3}(?:\\.[\\d]{3})*,[\\d]{1,2})\\d*\\/\\d+\\s*$/;\n  \n    for (i = 0; i < rawLines.length; i++) {\n      var etLine = rawLines[i].trim();\n      if (!etLine || etLine.length < 5) continue;\n  \n      if (etSkipRe.test(etLine)) continue;\n      var mEt = etLine.match(etRe);\n      if (mEt) {\n        var etNombre = mEt[1].trim().replace(/\\s+NOVILLO\\s*$/i, '').trim();\n        var pEt = parsePrice(mEt[2]);\n        if (pEt && pEt > 0 && etNombre.length > 3) {\n          products.push({ producto: etNombre, precio: pEt, unidad: \"kg\", proveedor: \"Entre Todos\" });\n        }\n      }\n    }\n  }\n  \n  // ======= FURA =======\n  else if (pLow.indexOf(\"fura\") !== -1) {\n    proveedorMapeado = true;\n    var fuRe = /^(.+?)\\s+\\$\\s*([\\d.,]+)/;\n    for (i = 0; i < lines.length; i++) {\n      var lineFu = lines[i].trim();\n      if (!lineFu || skipRe.test(lineFu)) continue;\n      var mFu = lineFu.match(fuRe);\n      if (mFu && mFu[1].trim().length > 3) {\n        var pFu = parsePrice(mFu[2]);\n        if (pFu && pFu > 0) products.push({ producto: mFu[1].trim(), precio: pFu, unidad: \"kg\", proveedor: \"Fura\" });\n      }\n    }\n  }\n  \n  // ======= AVICOLA =======\n  // v27: toma el PRIMER $ (columna PRECIOS) por defecto.\n  // v28: EXCEPCION -> los productos que matcheen avicFinalRe toman el ULTIMO $\n  //      (columna FINAL). Hoy solo \"POLLOS 8,9,10,11\". Para sumar mas excepciones,\n  //      agregalas a este regex (NO se declara precio, solo cambia de columna).\n  // v29: EXCEPCION IVA -> \"POLLOS 8,9,10,11\" trae el precio FINAL con IVA incluido.\n  //      Se le saca el 21% despues de parsearlo (Math.round(pA / 1.21)).\n  //      El resto de los productos Avicola NO se toca (ya vienen sin IVA).\n  else if (pLow.indexOf(\"avicola\") !== -1) {\n    proveedorMapeado = true;\n    var avicFinalRe = /POLLOS\\s*8\\s*,?\\s*9\\s*,?\\s*10\\s*,?\\s*11/i;\n    var presentExtractRe = /^((?:Caja\\s+)?\\d+(?:[\\/,]\\d+)?\\s*(?:Kg|doc|un|lt)s?\\.?(?:\\s*\\([^)]*\\))?)\\s/i;\n    var presentRe = /\\s+((?:Caja\\s+)?\\d+(?:[\\/,]\\d+)?\\s*(?:Kg|doc|un|lt)s?\\.?(?:\\s*\\([^)]*\\))?)\\s*$/i;\n    for (i = 0; i < lines.length; i++) {\n      line = lines[i].trim();\n      if (!line || line.length < 5 || skipRe.test(line) || line.indexOf('$') === -1) continue;\n      var nombreA, unidadA, pA;\n      if (line.indexOf('|') !== -1) {\n        var parts = line.split('|');\n        nombreA = parts[0].trim();\n        var restA = parts[1].trim();\n        var presM = restA.match(presentExtractRe);\n        unidadA = presM ? presM[1].replace(/\\.\\s*$/, '').trim() : 'un';\n        var allPricesA = [];\n        var priceReA = /\\$\\s*([\\d.,\\/]+)/g;\n        var pmA;\n        while ((pmA = priceReA.exec(restA)) !== null) allPricesA.push(pmA[1]);\n        if (allPricesA.length === 0) continue;\n        // PRIMER $ = PRECIOS; salvo excepcion -> ULTIMO $ = FINAL\n        var idxA = avicFinalRe.test(nombreA) ? allPricesA.length - 1 : 0;\n        pA = parsePrice(allPricesA[idxA]);\n        // v29: sacar IVA solo a POLLOS 8,9,10,11\n        if (avicFinalRe.test(nombreA)) pA = Math.round(pA / 1.105);\n      } else {\n        var allPricesB = [];\n        var priceReB = /\\$\\s*([\\d.,\\/]+)/g;\n        var pmB;\n        while ((pmB = priceReB.exec(line)) !== null) allPricesB.push({ value: pmB[1], end: pmB.index + pmB[0].length });\n        if (allPricesB.length === 0) continue;\n        // PRIMER $ = PRECIOS; salvo excepcion -> ULTIMO $ = FINAL\n        var idxB = avicFinalRe.test(line) ? allPricesB.length - 1 : 0;\n        pA = parsePrice(allPricesB[idxB].value);\n        // v29: sacar IVA solo a POLLOS 8,9,10,11\n        if (avicFinalRe.test(line)) pA = Math.round(pA / 1.105);\n        var beforePrice = line.split('$')[0].trim();\n        nombreA = beforePrice;\n        unidadA = \"un\";\n        var presMatch = beforePrice.match(presentRe);\n        if (presMatch) {\n          unidadA = presMatch[1].replace(/\\.\\s*$/, '').trim();\n          nombreA = beforePrice.substring(0, beforePrice.length - presMatch[0].length).trim();\n        }\n      }\n      if (!pA || pA <= 0) continue;\n      nombreA = (nombreA || \"\").replace(/\\.\\s*$/, '').trim();\n      if (nombreA.length < 2) continue;\n      products.push({ producto: nombreA, precio: pA, unidad: unidadA, proveedor: proveedorDetectado });\n    }\n  }\n  \n  // ======= BUENOS MARES =======\n  else if (pLow.indexOf(\"buenos mares\") !== -1 || pLow.indexOf(\"buenosmares\") !== -1) {\n    proveedorMapeado = true;\n  \n    var bmPriceOnlyRe = /^\\s*(\\d{4,6})\\s*$/;\n    var bmHasPriceAtEndRe = /\\s\\d{4,6}\\s*$/;\n    var bmRawForFix = inputText.split(\"\\n\");\n    var bmLinesFixed = [];\n    var bfi = 0;\n    while (bfi < bmRawForFix.length) {\n      var bfCurrent = bmRawForFix[bfi].trim();\n      if (!bfCurrent) { bfi++; continue; }\n      if (!bmHasPriceAtEndRe.test(bfCurrent) && bfi + 1 < bmRawForFix.length) {\n        var bfNext = bmRawForFix[bfi + 1].trim();\n        var bfPriceM = bfNext.match(bmPriceOnlyRe);\n        if (bfPriceM && bfCurrent.length >= 3 && /[A-Za-z]/.test(bfCurrent)) {\n          bmLinesFixed.push(bfCurrent + \" \" + bfPriceM[1]);\n          bfi += 2;\n          continue;\n        }\n      }\n      bmLinesFixed.push(bfCurrent);\n      bfi++;\n    }\n  \n    var bmColDerecha = [\n      \"OSTRAS 1/2 VALVA\",\n      \"FILET DE BROTOLA\",\n      \"FILET DE DORADO\",\n      \"FILET DE PEJERREY\",\n      \"FILET DE SALMON BLANCO\",\n      \"PEZ LIMON\",\n      \"SALMON BLANCO\",\n      \"ANCHOITA\",\n      \"MERO\"\n    ];\n  \n    var bmEncabezadosCol = [\n      \"FILETS FRESCOS PRECIO X KG.\",\n      \"CORTE MARIPOSA PRECIO X KG.\"\n    ];\n  \n    function bmEsEncabezado(s) {\n      s = (s || \"\").trim();\n      if (s.length === 0) return true;\n      if (/PRECIO\\s+X\\s+KG/i.test(s)) {\n        var sinPrecio = !/\\$/.test(s) && !/\\b\\d{4,}\\b/.test(s);\n        if (sinPrecio) {\n          var limpio = s.replace(/PRECIO\\s+X\\s+KG\\.?/gi, '').replace(/\\s+/g, ' ').trim();\n          if (/^(MARISCOS|PESCADOS\\s+ENTEROS|IMPORTADOS|FILETS?\\s+(FRESCOS|CONGELO)|CORTE\\s+MARIPOSA|PESCA|NUEVO|FILETS\\s+CONGELO|IMPORTADOS\\s+(ESPAÑOLES|CHILENOS)|\\s)*$/i.test(limpio)) return true;\n        }\n      }\n      if (/^(MARISCOS|PESCADOS\\s+ENTEROS|IMPORTADOS\\s*(ESPAÑOLES|CHILENOS)?|FILETS?\\s+(FRESCOS|CONGELO)|CORTE\\s+MARIPOSA|PESCA\\s*$|NUEVO\\s+PRECIO|FILETS\\s+CONGELO)\\s*$/i.test(s)) return true;\n      return false;\n    }\n  \n    function bmEscapeRe(s) { return s.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&'); }\n    function bmCountPrices(line) { return (line.match(/\\b\\d{4,6}\\b/g) || []).length; }\n    function bmEsNombreCompleto(s) {\n      if (!s || s.length < 5) return false;\n      if (/\\b(DE|DEL|LA|EL|CON|SIN|AL)\\s*$/i.test(s)) return false;\n      return /[A-Z]/i.test(s);\n    }\n  \n    var bmLinesSeparated = [];\n    for (var bli = 0; bli < bmLinesFixed.length; bli++) {\n      var bLine = bmLinesFixed[bli];\n  \n      if (bmEsEncabezado(bLine)) continue;\n  \n      var encPegM = bLine.match(/^(.+?PRECIO\\s+X\\s+KG\\.)([A-Z].+)$/);\n      if (encPegM) {\n        bmLinesSeparated.push(encPegM[2].trim());\n        continue;\n      }\n  \n      for (var ec = 0; ec < bmEncabezadosCol.length; ec++) {\n        var encCol = bmEncabezadosCol[ec];\n        var reEnc = new RegExp(\"\\\\s+\" + bmEscapeRe(encCol) + \"\\\\s*$\", \"i\");\n        if (reEnc.test(bLine)) {\n          bLine = bLine.replace(reEnc, \"\").trim();\n          break;\n        }\n      }\n  \n      var separated = false;\n      if (bmCountPrices(bLine) <= 1) {\n        for (var bci = 0; bci < bmColDerecha.length; bci++) {\n          var candidato = bmColDerecha[bci];\n          var reC = new RegExp(\"\\\\s\" + bmEscapeRe(candidato) + \"(?:\\\\s+(\\\\d{4,6}))?\\\\s*$\", \"i\");\n          var bmM2 = bLine.match(reC);\n          if (bmM2) {\n            var beforeCand = bLine.substring(0, bLine.length - bmM2[0].length).trim();\n            var precioDer = bmM2[1] ? parseInt(bmM2[1], 10) : null;\n            if (!bmEsNombreCompleto(beforeCand)) continue;\n            bmLinesSeparated.push(beforeCand);\n            if (precioDer) bmLinesSeparated.push(candidato + \" \" + precioDer);\n            else bmLinesSeparated.push(candidato);\n            separated = true;\n            break;\n          }\n        }\n      }\n  \n      if (!separated) bmLinesSeparated.push(bLine);\n    }\n  \n    var bmSkipRe = /^(MARISCOS|PESCADOS\\s+ENTEROS|IMPORTADOS|FILETS?\\s+(FRESCOS|CONGELO)|CORTE\\s+MARIPOSA|PESCA\\s*$|LOS\\s+PRECIOS|CONSULTAR|TODOS\\s+LOS|PRECIO\\s+X\\s+KG\\.?\\s*$|NUEVO\\s+PRECIO|SEGÚN\\s+DISP)/i;\n    var bmPriceRe = /\\b(\\d{1,3}(?:[.,]\\d{3})*|\\d{4,6})\\b/g;\n    var bmSeen = {};\n  \n    for (i = 0; i < bmLinesSeparated.length; i++) {\n      var bmLine = bmLinesSeparated[i].trim();\n      if (!bmLine || bmLine.length < 3) continue;\n      if (bmSkipRe.test(bmLine)) continue;\n      if (bmEsEncabezado(bmLine)) continue;\n      bmLine = bmLine.replace(/\\(\\$\\s*FINAL\\)/gi, '').trim();\n  \n      var bmMatches = [];\n      var bmMm;\n      bmPriceRe.lastIndex = 0;\n      while ((bmMm = bmPriceRe.exec(bmLine)) !== null) {\n        var bmVal = parsePrice(bmMm[1]);\n        if (bmVal && bmVal >= 1000 && bmVal <= 999999) {\n          bmMatches.push({ val: bmVal, idx: bmMm.index, len: bmMm[0].length });\n        }\n      }\n  \n      if (bmMatches.length === 0) continue;\n  \n      var bmLastEnd = 0;\n      for (var bj = 0; bj < bmMatches.length; bj++) {\n        var bmNombre = bmLine.substring(bmLastEnd, bmMatches[bj].idx).trim();\n        bmNombre = bmNombre.replace(/^[\\s\\-|]+/, '').trim();\n        bmLastEnd = bmMatches[bj].idx + bmMatches[bj].len;\n        if (!bmNombre || bmNombre.length < 3) continue;\n        if (/^\\d+$/.test(bmNombre)) continue;\n        if (/^(PRECIO\\s+X\\s+KG|X\\s+KG|KG\\.|PLANCHA|NUEVO)/i.test(bmNombre)) continue;\n        var bmKey = bmNombre.toLowerCase() + \"|\" + bmMatches[bj].val;\n        if (bmSeen[bmKey]) continue;\n        bmSeen[bmKey] = true;\n        products.push({ producto: bmNombre, precio: bmMatches[bj].val, unidad: \"kg\", proveedor: \"Buenos Mares\" });\n      }\n    }\n  }\n  // ======= PROVEEDOR11 =======\n  else if (pLow.indexOf(\"proveedor11\") !== -1) {\n    proveedorMapeado = true;\n  \n    var raSeen = {};\n  \n    var raUnitMap = {\n      \"UNID\":    { unidad: \"un\",      tipo: \"unidad\" },\n      \"UNI\":     { unidad: \"un\",      tipo: \"unidad\" },\n      \"KILO\":    { unidad: \"kg\",      tipo: \"kilo\"   },\n      \"KG\":      { unidad: \"kg\",      tipo: \"kilo\"   },\n      \"CAJON\":   { unidad: \"kg\",      tipo: \"kilo\"   },\n      \"CAJA\":    { unidad: \"kg\",      tipo: \"kilo\"   },\n      \"BOLSA\":   { unidad: \"kg\",      tipo: \"kilo\"   },\n      \"PAQ\":     { unidad: \"paq\",     tipo: \"unidad\" },\n      \"PAQUETE\": { unidad: \"paq\",     tipo: \"unidad\" },\n      \"POTE\":    { unidad: \"pote\",    tipo: \"unidad\" },\n      \"BLISTER\": { unidad: \"blister\", tipo: \"unidad\" },\n      \"BANDEJA\": { unidad: \"bandeja\", tipo: \"unidad\" },\n      \"JAULA\":   { unidad: \"kg\",      tipo: \"kilo\"   }\n    };\n  \n    function raDetectUnit(t) {\n      t = String(t || \"\").toUpperCase().replace(\"CAJÓN\", \"CAJON\").replace(\"PAQUTE\", \"PAQUETE\");\n      if (raUnitMap[t]) return t;\n      if (/^BOLSAX\\d+KG$/i.test(t)) return \"BOLSA\";\n      if (/^BANDEJAX\\d+KG$/i.test(t)) return \"BANDEJA\";\n      if (/^CAJONX\\d+KG$/i.test(t)) return \"CAJON\";\n      return null;\n    }\n  \n    function raNum(t) {\n      if (t === null || t === undefined) return null;\n      t = String(t).replace(/\\$/g, \"\").replace(/\\./g, \"\").trim();\n      if (/^S\\/P$/i.test(t)) return \"SP\";\n      if (!/^\\d+$/.test(t)) return null;\n      return parseInt(t, 10);\n    }\n  \n    function raCleanName(nombre) {\n      return String(nombre || \"\")\n        .replace(/ARTICULO\\+COD/gi, \"\")\n        .replace(/\\bCANTIDAD\\b/gi, \"\")\n        .replace(/\\bCAJ[ÓO]N\\b/gi, \"\")\n        .replace(/\\bKILO\\b/gi, \"\")\n        .replace(/\\bPRODUCTO\\b/gi, \"\")\n        .replace(/\\bCONGELADOS\\b/gi, \"\")\n        .replace(/\\bTRENES\\s*\\+?\\s*NG\\b/gi, \"\")\n        .replace(/\\bTRENES\\b/gi, \"\")\n        .replace(/\\bNG\\b/gi, \"\")\n        .replace(/\\bPRECIO\\*?\\b/gi, \"\")\n        .replace(/\\bS\\/P\\b/gi, \"\")\n        .replace(/\\$\\s*\\d+/g, \"\")\n        .replace(/\\s{2,}/g, \" \")\n        .trim();\n    }\n  \n    function raPush(nombre, precio, unidad) {\n      nombre = raCleanName(nombre);\n      if (!nombre || nombre.length < 2) return;\n      if (!precio || precio <= 0) return;\n      if (/^\\d+\\s*$/.test(nombre)) return;\n      if (/^[\\W_]+$/.test(nombre)) return;\n      var key = (nombre + \"|\" + precio + \"|\" + unidad).toLowerCase();\n      if (raSeen[key]) return;\n      raSeen[key] = true;\n      products.push({ producto: nombre, precio: precio, unidad: unidad || \"kg\", proveedor: \"Proveedor 11\" });\n    }\n  \n    var raText = String(inputText || \"\")\n      .replace(/\\r/g, \" \")\n      .replace(/\\n/g, \" \")\n      .replace(/\\$/g, \" $ \")\n      .replace(/ARTICULO\\+COD\\s+CANTIDAD\\s+CAJ[ÓO]N\\s+KILO/gi, \" \")\n      .replace(/PRODUCTO\\s+CANTIDAD\\s+CAJ[ÓO]N\\s+KILO/gi, \" \")\n      .replace(/CONGELADOS\\s+CANTIDAD\\s+CAJ[ÓO]N\\s+KILO/gi, \" \")\n      .replace(/TRENES\\s*\\+?\\s*NG/gi, \" \")\n      .replace(/PRECIO\\*/gi, \" \")\n      .replace(/\\d{1,2}\\/\\d{1,2}\\/\\d{2,4}/g, \" \")\n      .replace(/\\bPI[ÑN]A\\b\\s+\\d{4,6}\\s+\\d{3,5}\\b/gi, \" \")\n      .replace(/\\s{2,}/g, \" \")\n      .trim();\n  \n    var tokens = raText.split(/\\s+/).filter(Boolean);\n    var start = 0;\n  \n    for (var rt = 0; rt < tokens.length; rt++) {\n      var unitKey = raDetectUnit(tokens[rt]);\n      if (!unitKey) continue;\n  \n      var lookIdx = rt + 1;\n      while (/^X\\d+KG$/i.test(tokens[lookIdx] || \"\")) lookIdx++;\n      var siguienteEsUnidad = raDetectUnit(tokens[lookIdx] || \"\") !== null;\n      if (siguienteEsUnidad) continue;\n  \n      var unitInfo = raUnitMap[unitKey];\n      var nombre = tokens.slice(start, rt).join(\" \").trim();\n      var j = rt + 1;\n  \n      while (/^X\\d+KG$/i.test(tokens[j] || \"\")) { j++; }\n  \n      var rawPrices = [];\n      while (j < tokens.length) {\n        var tok = tokens[j];\n        if (/^\\$$/.test(tok) && j + 1 < tokens.length) {\n          tok = tokens[j + 1];\n          j += 2;\n        } else {\n          j++;\n        }\n        tok = String(tok).replace(/\\$/g, \"\").trim();\n        if (/^[A-ZÁÉÍÓÚÜÑ]/i.test(tok) && !/^\\d+$/.test(tok) && !/^S\\/P$/i.test(tok)) {\n          j--;\n          break;\n        }\n        if (/^\\d+$/.test(tok) || /^S\\/P$/i.test(tok)) {\n          rawPrices.push(tok);\n          continue;\n        }\n      }\n  \n      if (rawPrices.length === 0) {\n        start = j;\n        rt = j - 1;\n        continue;\n      }\n  \n      var precio = null;\n  \n      if (unitInfo.tipo === \"kilo\") {\n        var kiloRaw = rawPrices[rawPrices.length - 1];\n        var kiloNum = raNum(kiloRaw);\n        if (kiloNum === \"SP\") {\n          precio = null;\n        } else if (kiloNum && kiloNum > 0) {\n          precio = kiloNum;\n        } else {\n          for (var rp = rawPrices.length - 2; rp >= 0; rp--) {\n            var n = raNum(rawPrices[rp]);\n            if (n === \"SP\") continue;\n            if (n && n > 0) { precio = n; break; }\n          }\n        }\n      } else {\n        if (rawPrices.length === 1) {\n          var unico = raNum(rawPrices[0]);\n          precio = (unico === \"SP\" || !unico || unico <= 0) ? null : unico;\n        } else if (rawPrices.length >= 2) {\n          var ultimo = raNum(rawPrices[rawPrices.length - 1]);\n  \n          if (ultimo === \"SP\") {\n            precio = null;\n          } else if (ultimo && ultimo > 0) {\n            precio = ultimo;\n          } else {\n            var cajon = raNum(rawPrices[rawPrices.length - 2]);\n            if (cajon === \"SP\" || !cajon || cajon <= 0) {\n              for (var rpp = rawPrices.length - 3; rpp >= 0; rpp--) {\n                var nn = raNum(rawPrices[rpp]);\n                if (nn === \"SP\") continue;\n                if (nn && nn > 0) { precio = nn; break; }\n              }\n            } else {\n              precio = cajon;\n            }\n          }\n        }\n      }\n  \n      if (!precio || precio <= 0) {\n        start = j;\n        rt = j - 1;\n        continue;\n      }\n  \n      var unidadFinal = unitInfo.unidad;\n      if (unitInfo.tipo === \"unidad\" && rawPrices.length >= 2) {\n        var ultimoCheck = raNum(rawPrices[rawPrices.length - 1]);\n        if (ultimoCheck && ultimoCheck > 0 && ultimoCheck !== \"SP\") {\n          unidadFinal = \"kg\";\n        }\n      }\n  \n      raPush(nombre, precio, unidadFinal);\n      start = j;\n      rt = j - 1;\n    }\n  \n    var raSinUnidad = [\n      { nombre: \"PIÑA\", regex: /\\bPI[ÑN]A\\b\\s+(\\d{4,6})\\s+(\\d{3,5})\\b/i }\n    ];\n    var raTextOriginal = String(inputText || \"\").replace(/\\r/g, \" \").replace(/\\n/g, \" \").replace(/\\s{2,}/g, \" \");\n    for (var su = 0; su < raSinUnidad.length; su++) {\n      var itemSU = raSinUnidad[su];\n      var matchSU = raTextOriginal.match(itemSU.regex);\n      if (matchSU) {\n        var precioKilo = parseInt(matchSU[2], 10);\n        if (precioKilo > 0) raPush(itemSU.nombre, precioKilo, \"kg\");\n      }\n    }\n  }\n  // ======= BONANO =======\n  else if (pLow.indexOf(\"bonano\") !== -1) {\n    proveedorMapeado = true;\n    for (i = 0; i < lines.length; i++) {\n      line = lines[i].trim();\n      if (!line || line.length < 5 || skipRe.test(line) || /^(Verduras|Productos\\s+Secos|Precio)/i.test(line)) continue;\n      var bonRe = /([\\d.,]+|-)\\$/g;\n      var mb, lastEnd = 0;\n      while ((mb = bonRe.exec(line)) !== null) {\n        var chunk = line.substring(lastEnd, mb.index).trim();\n        var rawPrecioB = mb[1];\n        lastEnd = mb.index + mb[0].length;\n        if (rawPrecioB === \"-\" || !chunk || chunk.length < 3) continue;\n        var pBon = parsePrice(rawPrecioB);\n        if (pBon && pBon > 0) products.push({ producto: chunk, precio: pBon, unidad: \"kg\", proveedor: \"Bonano\" });\n      }\n    }\n  }\n  \n  // ======= BELLA PALTA =======\n  else if (pLow.indexOf(\"bella palta\") !== -1) {\n    proveedorMapeado = true;\n    var bpRe = /^(.+?)\\s+\\$\\s*([\\d.,]+)/;\n    for (i = 0; i < lines.length; i++) {\n      var mBp = lines[i].trim().match(bpRe);\n      if (mBp && mBp[1].trim().length > 3) {\n        var pBp = parsePrice(mBp[2]);\n        if (pBp && pBp > 0) products.push({ producto: mBp[1].trim(), precio: pBp, unidad: \"kg\", proveedor: \"Bella Palta\" });\n      }\n    }\n  }\n  \n  // ======= PALTA SAGRADA =======\n  else if (pLow.indexOf(\"palta sagrada\") !== -1) {\n    proveedorMapeado = true;\n    var psSegRe = /([\\d.,]+|-)\\$/g;\n    var psUnitRe = /\\s+(Kg|KG|kg|Cajon|Cajón|Paquete|Docena|Unidad)(?:\\s*\\([^)]*\\))?\\s*$/i;\n    for (i = 0; i < rawLines.length; i++) {\n      var psLine = rawLines[i].trim();\n      if (!psLine || psLine.length < 5) continue;\n      if (/^(LISTA|LOS PRECIO|Nombre\\s+PRECIO)/i.test(psLine)) continue;\n      var psMatches = [];\n      var psM;\n      while ((psM = psSegRe.exec(psLine)) !== null) psMatches.push({ val: psM[1], idx: psM.index, end: psM.index + psM[0].length });\n      psSegRe.lastIndex = 0;\n      if (psMatches.length === 0) continue;\n  \n      var psLastEnd = 0;\n      for (var psi = 0; psi < psMatches.length; psi++) {\n        var psSegment = psLine.substring(psLastEnd, psMatches[psi].idx).trim();\n        var psRawPrecio = psMatches[psi].val;\n        psLastEnd = psMatches[psi].end;\n        if (psRawPrecio === '-' || !psSegment || psSegment.length < 3) continue;\n  \n        var psUnitM = psSegment.match(psUnitRe);\n        var psNombre, psUnidad;\n        if (psUnitM) {\n          psUnidad = psUnitM[1].toLowerCase();\n          psNombre = psSegment.substring(0, psUnitM.index).trim();\n          var psParen = psSegment.substring(psUnitM.index + psUnitM[0].length).trim();\n          if (psParen) psNombre += ' ' + psParen;\n        } else {\n          psNombre = psSegment;\n          psUnidad = \"un\";\n        }\n  \n        var psP = parsePrice(psRawPrecio);\n        if (psP && psP > 0 && psNombre.length > 2) products.push({ producto: psNombre, precio: psP, unidad: psUnidad, proveedor: \"Palta Sagrada\" });\n      }\n    }\n  }\n  \n  // ======= MAR SALVAJE =======\n  else if (pLow.indexOf(\"mar salvaje\") !== -1 || pLow.indexOf(\"marsalvaje\") !== -1) {\n    proveedorMapeado = true;\n  \n    var msSeen = {};\n  \n    var msSkipRe = /^(MAR\\s+SALVAJE|LISTA\\s+DE\\s+PRECIOS|precios\\s+sujetos|\\$\\/Kg|Presentación|Obs|Trucha:|Salmon:|Calamar:|Langostino:|Filets?\\s+Varios:|Mariscos\\s+y\\s+Varios:|Pulpos:|Rebozados\\s+de\\s+Solimeno:|Pesca\\s+de\\s+Anzuelo:|Consultar|Presentacion)/i;\n  \n    function msUnidad(after) {\n      after = String(after || \"\").trim();\n  \n      var m = after.match(/^(Caja\\s+\\d+\\s*(?:kg|kgs?|gr)|Master\\s+\\d+\\s*(?:kg|kgs?)|Balde\\s+\\d+\\s*(?:kg|kgs?)|por\\s+Unidad|por\\s+unidad|500\\s*gr)/i);\n  \n      if (m) return m[1].trim();\n  \n      return \"kg\";\n    }\n  \n    function msPush(nombre, precio, unidad) {\n  \n      nombre = String(nombre || \"\")\n        .replace(/\\s{2,}/g, \" \")\n        .replace(/\\s*-\\s*$/g, \"\")\n        .trim();\n  \n      if (!nombre || nombre.length < 3) return;\n      if (!precio || precio <= 0) return;\n  \n      var key = (nombre + \"|\" + precio).toLowerCase();\n  \n      if (msSeen[key]) return;\n      msSeen[key] = true;\n  \n      products.push({\n        producto: nombre,\n        precio: precio,\n        unidad: unidad || \"kg\",\n        proveedor: \"Mar Salvaje\"\n      });\n    }\n  \n    for (i = 0; i < rawLines.length; i++) {\n  \n      var msl = String(rawLines[i] || \"\")\n        .replace(/\\t/g, \" \")\n        .replace(/[ ]{2,}/g, \" \")\n        .trim();\n  \n      if (!msl || msl.length < 3) continue;\n      if (msSkipRe.test(msl)) continue;\n  \n      if (/depende del Clima|Factores EXTERNOS|CON visceras/i.test(msl)) {\n        continue;\n      }\n  \n      var priceRe = /\\b(0|\\d{1,3}(?:\\.\\d{3})+|\\d{4,6})\\b/g;\n  \n      var matches = [];\n      var mm;\n  \n      while ((mm = priceRe.exec(msl)) !== null) {\n  \n        var rawP = mm[1];\n        var precio = parsePrice(rawP);\n  \n        if (precio === null) continue;\n  \n        var before = msl.substring(0, mm.index).trim();\n        var after = msl.substring(mm.index + rawP.length).trim();\n  \n        if (!before || before.length < 3) continue;\n  \n        matches.push({\n          precio: precio,\n          before: before,\n          after: after\n        });\n      }\n  \n      if (matches.length === 0) continue;\n  \n      var last = matches[matches.length - 1];\n  \n      if (!last.precio || last.precio <= 0) continue;\n  \n      var unidad = msUnidad(last.after);\n  \n      msPush(last.before, last.precio, unidad);\n    }\n  }\n  // ======= ALAMENIA (v21: layout Excel->PDF, nombre + precio + unidad en la misma linea) =======\n  // El PDF nuevo lo generan desde Excel (Microsoft Excel LTSC), NO desde Canva.\n  // Formato por renglon: \"NOMBRE $ 9,900.00 UNIDAD\" con precio en formato US (coma=miles, punto=decimal).\n  // Se descartan los precios huerfanos (renglon que arranca con \"$\") porque el nombre\n  // quedo en otra linea por el desorden de extraccion y no se puede atar de forma confiable.\n  else if (pLow.indexOf(\"alamenia\") !== -1) {\n    proveedorMapeado = true;\n  \n    function alaParsePrice(s) {\n      s = String(s).replace(/\\$/g, '').replace(/\\s/g, '');\n      if (/^\\d{1,3}(,\\d{3})+(\\.\\d+)?$/.test(s)) s = s.replace(/,/g, '');          // US: 9,900.00\n      else if (/^\\d{1,3}(\\.\\d{3})+(,\\d+)?$/.test(s)) s = s.replace(/\\./g, '').replace(',', '.'); // AR: 9.900,00\n      else s = s.replace(',', '.');\n      var n = parseFloat(s);\n      return isNaN(n) ? null : Math.round(n);\n    }\n  \n    // Renglones que NO son producto aunque tengan algun texto antes del \"$\"\n    var alaSkipRe = /^(CALLE\\b|DEPARTAMENTO\\b|MIRTA\\b|REPARTO\\b|WHATSAPP|PRECIOS SUJETOS)/i;\n    // NOMBRE $ PRECIO [UNIDAD]\n    var alaRe = /^(.+?)\\s+\\$\\s*([\\d.,]+)(?:\\s+(.+))?$/;\n  \n    var alaSeen = {};\n    for (i = 0; i < rawLines.length; i++) {\n      var alaL = rawLines[i].trim();\n      if (!alaL || alaL.length < 4) continue;\n      if (alaL.indexOf('$') === -1) continue;   // sin precio -> categoria o producto sin precio\n      if (/^\\$/.test(alaL)) continue;           // arranca con \"$\" -> precio huerfano, nombre en otra linea\n  \n      var alaM = alaL.match(alaRe);\n      if (!alaM) continue;\n  \n      var alaNombre = alaM[1].trim().replace(/\\s+/g, ' ');\n      var alaPrecio = alaParsePrice(alaM[2]);\n      var alaResto = (alaM[3] || '').trim();\n  \n      if (!alaPrecio || alaPrecio <= 0) continue;\n      if (alaNombre.length < 3) continue;\n      if (alaSkipRe.test(alaNombre)) continue;\n  \n      var alaUni = \"kg\"; // proveedor vende por kilo por defecto (ver pie de lista)\n      if (/X\\s*UNIDAD|UNID\\b/i.test(alaResto)) alaUni = \"un\";\n  \n      var alaKey = alaNombre.toLowerCase();\n      if (alaSeen[alaKey]) continue;\n      alaSeen[alaKey] = true;\n  \n      products.push({ producto: alaNombre, precio: alaPrecio, unidad: alaUni, proveedor: proveedorDetectado });\n    }\n  }\n  \n  // ======= MAREE (layout Canva, listas paralelas nombre/precio) =======\n  else if (pLow.indexOf(\"maree\") !== -1) {\n    proveedorMapeado = true;\n  \n    var maPriceLineRe = /^(\\$[\\d.,]+\\s*)+\\s*$/;\n    var maSinPrecioRe = /^-+\\s*-?\\s*$|^-\\s*$/;\n  \n    function maParsePrice(s) {\n      s = String(s).replace(/\\$/g, '').replace(/\\s/g, '').replace(/\\./g, '').replace(',', '.');\n      var n = parseFloat(s);\n      return isNaN(n) ? null : Math.round(n);\n    }\n  \n    var maTokens = [];\n    for (var maI = 0; maI < rawLines.length; maI++) {\n      var maL = rawLines[maI].trim();\n      if (!maL) continue;\n      if (/^(Lista\\s+de\\s+precios|PROVEEDOR09|Producto(\\s+Precio.*)?|Precio\\s+x\\s+KG|\\+IVA(\\s+Final)?|Final)\\s*$/i.test(maL)) continue;\n      if (maPriceLineRe.test(maL)) {\n        var maPriceRe = /\\$([\\d.,]+)/g;\n        var maPrices = [];\n        var maPm;\n        while ((maPm = maPriceRe.exec(maL)) !== null) {\n          var maPv = maParsePrice(maPm[1]);\n          if (maPv && maPv > 0) maPrices.push(maPv);\n        }\n        if (maPrices.length > 0) maTokens.push({ t: 'price', prices: maPrices });\n        continue;\n      }\n      if (maSinPrecioRe.test(maL)) { maTokens.push({ t: 'noprice' }); continue; }\n      maTokens.push({ t: 'text', raw: maL });\n    }\n  \n    var maMerged = [];\n    for (var maTi = 0; maTi < maTokens.length; maTi++) {\n      var maPrev = maMerged.length > 0 ? maMerged[maMerged.length - 1] : null;\n      if (maTokens[maTi].t === 'price' && maPrev && maPrev.t === 'price') {\n        maPrev.prices = maPrev.prices.concat(maTokens[maTi].prices);\n      } else if (maTokens[maTi].t === 'noprice' && maPrev && maPrev.t === 'noprice') {\n        continue;\n      } else {\n        maMerged.push(maTokens[maTi]);\n      }\n    }\n  \n    function maSplitNames(textLines) {\n      var names = [];\n      for (var k = 0; k < textLines.length; k++) {\n        var t = textLines[k];\n        if (k > 0 && /^[a-záéíóúüñ\\(]/.test(t)) {\n          names[names.length - 1] += ' ' + t;\n        } else {\n          names.push(t);\n        }\n      }\n      return names.map(function(n) { return n.replace(/\\s+/g, ' ').trim(); });\n    }\n  \n    var maNombresLista = [];\n    var maPrecioLista = [];\n  \n    var maMi = 0;\n    while (maMi < maMerged.length) {\n      var maTk = maMerged[maMi];\n      if (maTk.t === 'text') {\n        var maTb = [];\n        while (maMi < maMerged.length && maMerged[maMi].t === 'text') {\n          maTb.push(maMerged[maMi].raw);\n          maMi++;\n        }\n        var maNs = maSplitNames(maTb);\n        for (var maNi = 0; maNi < maNs.length; maNi++) maNombresLista.push(maNs[maNi]);\n        continue;\n      }\n      if (maTk.t === 'price') {\n        var maNPares = Math.floor(maTk.prices.length / 2);\n        var maSobrante = maTk.prices.length % 2;\n        for (var maPi = 0; maPi < maNPares; maPi++) {\n          maPrecioLista.push({ tipo: 'price', valor: Math.min(maTk.prices[maPi * 2], maTk.prices[maPi * 2 + 1]) });\n        }\n        if (maSobrante > 0) {\n          maPrecioLista.push({ tipo: 'price', valor: maTk.prices[maTk.prices.length - 1] });\n        }\n        maMi++;\n        continue;\n      }\n      if (maTk.t === 'noprice') { maPrecioLista.push({ tipo: 'noprice' }); maMi++; continue; }\n      maMi++;\n    }\n  \n    var maSeen = {};\n    var maLen = Math.min(maNombresLista.length, maPrecioLista.length);\n    for (var maZ = 0; maZ < maLen; maZ++) {\n      var maPp = maPrecioLista[maZ];\n      if (maPp.tipo !== 'price') continue;\n      var maNombre = (maNombresLista[maZ] || \"\").trim().replace(/\\s+/g, ' ');\n      if (!maNombre || maNombre.length < 3) continue;\n      var maKey = maNombre.toLowerCase();\n      if (maSeen[maKey]) continue;\n      maSeen[maKey] = true;\n      products.push({ producto: maNombre, precio: maPp.valor, unidad: \"kg\", proveedor: proveedorDetectado });\n    }\n  }\n  \n  // ======= GOLOMAX =======\n  else if (pLow.indexOf(\"golom\") !== -1) {\n    proveedorMapeado = true;\n    var goloCodeRe = /^\\d{5,8}$/;\n    var goloPriceRe = /^\\$\\s*([\\d.,]+)$/;\n    var goloSkipRe = /^(Lista|Fecha|DESCUENTO|ALFAJORES|ALMACEN|ACEITE,|CONSERVAS|DULCES|ESPECIAS|FIDEOS|HARINAS|INFUSIONES|BEBIDAS|CHOCOLATES|GALLETITAS|GOLOSINAS|SNACKS|LIMPIEZA|PERFUMERIA|KIOSCO)/i;\n    var goloSingleRe = /^\\d{5,8}\\s+(.+?)\\s+\\$([\\d.,]+)\\s*$/;\n    for (i = 0; i < rawLines.length; i++) {\n      var gl = rawLines[i].trim();\n      if (!gl || gl.length < 5) continue;\n      var singleMatch = gl.match(goloSingleRe);\n      if (singleMatch) {\n        var nombreG = singleMatch[1].trim();\n        if (goloSkipRe.test(nombreG) || nombreG.length < 3) continue;\n        var pG = parsePrice(singleMatch[2]);\n        if (pG && pG > 0) products.push({ producto: nombreG, precio: pG, unidad: \"un\", proveedor: \"Golomax\" });\n        continue;\n      }\n      if (goloCodeRe.test(gl)) {\n        var nameIdx = -1;\n        for (var j = i + 1; j < Math.min(i + 4, rawLines.length); j++) {\n          var nl = rawLines[j].trim();\n          if (nl && !goloCodeRe.test(nl) && !goloPriceRe.test(nl)) { nameIdx = j; break; }\n        }\n        if (nameIdx === -1) continue;\n        var nombreGol = rawLines[nameIdx].trim();\n        var priceIdx = -1;\n        for (var k = nameIdx + 1; k < Math.min(nameIdx + 3, rawLines.length); k++) {\n          if (goloPriceRe.test(rawLines[k].trim())) { priceIdx = k; break; }\n        }\n        if (priceIdx === -1) continue;\n        var priceMatch = rawLines[priceIdx].trim().match(goloPriceRe);\n        if (!priceMatch) continue;\n        var pGol = parsePrice(priceMatch[1]);\n        if (pGol && pGol > 0 && !goloSkipRe.test(nombreGol) && nombreGol.length > 3) {\n          products.push({ producto: nombreGol.replace(/\\s*\\(\\s*$/, '').trim(), precio: pGol, unidad: \"un\", proveedor: \"Golomax\" });\n          i = priceIdx;\n        }\n      }\n    }\n  }\n  \n  // ======= LA MESON =======\n  else if (pLow.indexOf(\"meson\") !== -1) {\n    proveedorMapeado = true;\n    var lmLineRe = /^(.+?)\\s+(kg\\.?|Unidad|uni|lts)\\s+(\\d[\\d.,]*)\\s*$/i;\n    var lmSkipRe = /^(HOJA\\s+\\d|QUESOS\\s|de\\s+venta|Lacteos|QUESOS\\s+ESPECIALES|Vaca\\s*$|Cabra\\s*$|Oveja\\s*$|Buffala\\s*$|MUZZARELA?\\s+FRESCA|FIAMBRES|ARYTZA|MAYONESA\\s+ARYTZA|OLIVA\\s+ILUSTRE|ESTANCIA|Los precios|PEDIDOS|El peso|Condicion|PRECIOS\\s+SUJETOS|LA\\s+MESON|Presentacion|LOS\\s+PRECIOS)/i;\n    for (i = 0; i < lines.length; i++) {\n      var lmLine = lines[i].trim();\n      if (!lmLine || lmLine.length < 8) continue;\n      lmLine = lmLine.replace(/^>\\s*/, '');\n      if (lmSkipRe.test(lmLine)) continue;\n      var lmM = lmLine.match(lmLineRe);\n      if (!lmM) continue;\n      var lmFull = lmM[1].trim();\n      var lmUnidad = lmM[2].toLowerCase().replace('.', '');\n      var lmPrecio = parseFloat(lmM[3]);\n      if (isNaN(lmPrecio) || lmPrecio <= 0 || lmFull.length < 3) continue;\n      products.push({ producto: lmFull, precio: Math.round(lmPrecio), unidad: lmUnidad, proveedor: \"La Meson\" });\n    }\n  }\n  \n  // ======= SAS =======\n  // v7 - layout 2 columnas (izq/der) en cada renglón del texto extraído.\n  //   - Detecta la unidad (CANT) aunque venga PEGADA al kg/nombre (kgCAJON,\n  //     PUERROPAQ, HUEVOMAPLE) -> sin \\b, validando que NO venga pegada a un\n  //     dígito para no confundir 24PAQ / 48PAQ (que son parte del nombre).\n  //   - Reconstruye la variedad cuando quedó sin su CANT en la línea siguiente\n  //     (ej. \"AJO MEDIANO 6 kg\" + \"RISTRA $25.000,00 ...\").\n  //   - Un producto por CADA unidad del renglón; precio = primer $ después de la\n  //     unidad hasta la siguiente unidad. Descarta los que no tienen precio.\n  //   - Autodetecta formato de precio AR (12.000,00) y US (12,000.00).\n  else if (pLow.indexOf(\"sas\") !== -1) {\n    proveedorMapeado = true;\n  \n    var seenSas = {};\n    var sasUnidades = \"(?:CAJON|CAJÓN|CAJA|BOLSA|JAULA|RISTRA|MAPLE|BIDON|BIDÓN|PAQ|KILO|UNI)\";\n  \n    // PASO 1: si una línea NO tiene \"$\" y la siguiente ARRANCA con una unidad, unirlas.\n    var sasRaw = String(inputText || \"\").split(\"\\n\");\n    var sasJoined = [];\n    var sasStartsUnitRe = new RegExp(\"^\\\\s*\" + sasUnidades + \"\\\\b\", \"i\");\n    var sk = 0;\n    while (sk < sasRaw.length) {\n      var sasCur = String(sasRaw[sk] || \"\").trim();\n      if (!sasCur) { sk++; continue; }\n      if (sasCur.indexOf(\"$\") === -1 && sk + 1 < sasRaw.length) {\n        var sasNxt = String(sasRaw[sk + 1] || \"\").trim();\n        if (sasStartsUnitRe.test(sasNxt)) { sasJoined.push(sasCur + \" \" + sasNxt); sk += 2; continue; }\n      }\n      sasJoined.push(sasCur); sk++;\n    }\n  \n    var sasSkipRe = /^(VARIEDAD|CANT\\s+PRECIO|NAVE\\s+\\d|VISITANOS|LOS\\s+PRECIOS|LOS\\s+KILOS|DISTRIBUIDORA|FRANCISCO|HACE\\s+TU\\s+PEDIDO|11-\\d|GISTICA|EMANDA|VENTAS\\s+POR\\s+MAYOR)/i;\n  \n    // unidad seguida de espacio/$/fin (el chequeo \"no pegada a dígito\" va abajo con el char previo)\n    var sasUnitTokenRe = new RegExp(sasUnidades + \"(?=\\\\s|\\\\$|$)\", \"g\");\n    var sasPrecioRe = /\\$\\s*([\\d.,]+)/;\n    var sasGrRe = /^\\s*\\d+\\s*GR\\b/i;\n  \n    function sasParsePrecio(p) {\n      if (!p) return null;\n      var s = String(p).replace(/\\$/g, \"\").replace(/\\s/g, \"\").trim();\n      if (!s) return null;\n      var hasDot = s.indexOf(\".\") !== -1, hasComma = s.indexOf(\",\") !== -1;\n      if (hasDot && hasComma) {\n        if (s.lastIndexOf(\",\") > s.lastIndexOf(\".\")) s = s.replace(/\\./g, \"\").replace(\",\", \".\");\n        else s = s.replace(/,/g, \"\");\n      } else if (hasComma) {\n        if (/^\\d{1,3}(,\\d{3})+$/.test(s)) s = s.replace(/,/g, \"\"); else s = s.replace(\",\", \".\");\n      } else if (hasDot) {\n        if (/^\\d{1,3}(\\.\\d{3})+$/.test(s)) s = s.replace(/\\./g, \"\");\n      }\n      var v = parseFloat(s);\n      return isNaN(v) ? null : Math.round(v);\n    }\n  \n    function sasLimpiarNombre(s) {\n      s = String(s || \"\");\n      s = s.replace(sasGrRe, \"\");                 // saca \"250 GR\" del arranque (HONGOS / SMITH ELEGIDA)\n      s = s.replace(/^[\\s$.,;:|-]+/, \"\");\n      s = s.replace(/[\\s$.,;:|-]+$/, \"\");\n      s = s.replace(/\\s{2,}/g, \" \").trim();\n      return s;\n    }\n    function sasNormUnidad(u) {\n      u = String(u || \"\").toLowerCase().trim()\n        .replace(/[áéíóúü]/g, function (c) { return { \"á\": \"a\", \"é\": \"e\", \"í\": \"i\", \"ó\": \"o\", \"ú\": \"u\", \"ü\": \"u\" }[c]; });\n      if (u === \"cajon\") return \"cajon\";\n      if (u === \"bidon\") return \"bidon\";\n      if (u === \"kilo\") return \"kg\";\n      return u;\n    }\n    function sasPush(nombre, unidad, precio) {\n      if (precio == null || precio <= 0) return;\n      nombre = sasLimpiarNombre(nombre);\n      if (!nombre || nombre.length < 3) return;\n      var uf = sasNormUnidad(unidad);\n      var key = (nombre + \"|\" + uf + \"|\" + precio).toLowerCase();\n      if (seenSas[key]) return;\n      seenSas[key] = true;\n      products.push({ producto: nombre, precio: precio, unidad: uf, proveedor: \"SAS\" });\n    }\n  \n    for (i = 0; i < sasJoined.length; i++) {\n      var sLine = String(sasJoined[i] || \"\").trim();\n      if (!sLine || sasSkipRe.test(sLine)) continue;\n  \n      var sasUnits = [];\n      var sm;\n      sasUnitTokenRe.lastIndex = 0;\n      while ((sm = sasUnitTokenRe.exec(sLine)) !== null) {\n        var prevChar = sm.index > 0 ? sLine.charAt(sm.index - 1) : \" \";\n        if (/[0-9]/.test(prevChar)) continue;       // 24PAQ / 48PAQ -> es nombre, no CANT\n        sasUnits.push({ start: sm.index, end: sm.index + sm[0].length, text: sm[0] });\n      }\n      if (sasUnits.length === 0) continue;\n  \n      var prevEnd = 0;\n      for (var su = 0; su < sasUnits.length; su++) {\n        var uStart = sasUnits[su].start, uEnd = sasUnits[su].end, uText = sasUnits[su].text;\n        var nombreRaw = sLine.substring(prevEnd, uStart);\n        var nextStart = (su + 1 < sasUnits.length) ? sasUnits[su + 1].start : sLine.length;\n        var chunkP = sLine.substring(uEnd, nextStart);\n        var mP = chunkP.match(sasPrecioRe);\n        var precio = null, newPrevEnd;\n        if (mP) { precio = sasParsePrecio(mP[1]); newPrevEnd = uEnd + mP.index + mP[0].length; }\n        else newPrevEnd = uEnd;\n        sasPush(nombreRaw, uText, precio);          // si precio es null -> sasPush lo descarta\n        prevEnd = newPrevEnd;\n      }\n    }\n  }\n  \n  // ======= GOCHISO =======\n  else if (pLow.indexOf(\"gochiso\") !== -1 || pLow.indexOf(\"goshiso\") !== -1) {\n    proveedorMapeado = true;\n    var gocRe = /^([A-Z][A-Z0-9\\-]+)\\s+(.+?)\\s+\\$\\s*([\\d.,]+)\\s*$/;\n    var gocSkipRe = /^(CODIGO\\s|LOS\\s+PRECIOS|RENT\\s+PRODUCTOS|Precios\\s+sujetos)/i;\n    var seenGoc = {};\n  \n    for (i = 0; i < lines.length; i++) {\n      var gocLine = lines[i].trim();\n      if (!gocLine || gocLine.length < 8) continue;\n      if (gocSkipRe.test(gocLine)) continue;\n      if (gocLine.indexOf('$') === -1) continue;\n  \n      var mGoc = gocLine.match(gocRe);\n      if (!mGoc) continue;\n  \n      var gocCodigo = mGoc[1].trim();\n      var gocNombre = mGoc[2].trim().replace(/\\.\\s*$/, '');\n      var gocPrecio = parsePrice(mGoc[3]);\n  \n      if (!gocPrecio || gocPrecio <= 0 || gocNombre.length < 3) continue;\n  \n      var gocKey = gocCodigo.toLowerCase();\n      if (seenGoc[gocKey]) continue;\n      seenGoc[gocKey] = true;\n  \n      products.push({\n        producto: gocCodigo + \" \" + gocNombre,\n        precio: gocPrecio,\n        unidad: \"un\",\n        proveedor: \"Gochiso\"\n      });\n    }\n  }\n  \n  // ======= SI EL PARSER ESPECIFICO FUNCIONÓ =======\n  if (products.length > 0) {\n    return products.map(function(p) {\n  \n      p.fallback = false;\n      p.Precio = p.precio;\n      p.Proveedor = p.proveedor;\n      p.parser = \"especifico\";\n  \n      // === MARCADORES DE VERSIÓN (temporales, borrables) ===\n      // Sirven para confirmar en n8n que corre ESTA versión y no una cacheada.\n      p.code_ver = \"v30\";\n      p.sas_ver = \"v7\";\n  \n      // =========================================\n      // PRESERVAR METADATA ORIGINAL\n      // =========================================\n  \n      p.archivo_subido_id =\n        input.archivo_subido_id ||\n        input.file_id ||\n        input.telegram_file_id ||\n        null;\n  \n      p.file_name_original =\n        input.file_name_original ||\n        fileNameOriginal ||\n        \"\";\n  \n      p.file_name =\n        input.file_name ||\n        fileNameOriginal ||\n        \"\";\n  \n      p.mime_type =\n        input.mime_type ||\n        \"\";\n  \n      p.proveedor_id =\n        input.proveedor_id ||\n        null;\n  \n      p.proveedor_origen =\n        input.proveedor_origen ||\n        \"\";\n  \n      p.ext =\n        input.ext ||\n        \"\";\n  \n      p.tipo_archivo =\n        input.tipo_archivo ||\n        \"pdf\";\n  \n      return { json: p };\n    });\n  }\n  \n  // ======= SI FALLA LO ESPECIFICO -> GEMINI (UN SOLO ITEM, SIN CHUNKS) =======\n  var cleanLines = [];\n  for (i = 0; i < lines.length; i++) {\n    line = lines[i].trim();\n    if (!line || line.length < 3) continue;\n    if (/^(https?:|www\\.|tel:|fax:|email:|@|whatsapp)/i.test(line)) continue;\n    cleanLines.push(line);\n  }\n  \n  var textoCompleto = cleanLines.join(\"\\n\");\n  \n  var genericProducts = genericParseByPrice(lines, proveedorDetectado);\n  var genericPreview = genericProducts.slice(0, 50);\n  \n  return [{\n    json: {\n      text: \"LISTA DE PRECIOS - \" + proveedorDetectado + \"\\n\\n\" + textoCompleto,\n      proveedor: proveedorDetectado,\n      fallback: true,\n      chunk: 1,\n      totalChunks: 1,\n      file_name_original: fileNameOriginal,\n      tipo_archivo: tipoArchivo,\n      generic_preview: genericPreview,\n      motivo_fallback: \"sin_resultados_parser_especifico\",\n      code_ver: \"v30\"\n    }\n  }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -544,
+        672
+      ],
+      "id": "9f97e0ac-603b-43d0-8f0b-d844b170119b",
+      "name": "Procesar PDF"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=YOUR_GEMINI_API_KEY",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "name": "Gemini API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        752,
+        128
+      ],
+      "id": "5850daf5-bac4-4dc7-acbc-9851eaa44642",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst all = [];\nconst proveedorArchivo = (() => {\n  try { const p = $('Normalizar Telegram').first().json.proveedor; if (p && p !== 'archivo') return p; } catch(e) {}\n  try { const p = $('Leer webhook').first().json.proveedor; if (p && p !== 'archivo') return p; } catch(e) {}\n  return $('Prep Gemini').first().json.proveedor || 'DESCONOCIDO';\n})();\n\nfunction normalizarPrecio(valor) {\n  if (valor === null || valor === undefined) return 0;\n  let s = String(valor).trim();\n  s = s.replace(/\\$/g, '').trim();\n  if (/^\\d{1,3}(\\.\\d{3})+(,\\d{1,2})?$/.test(s)) {\n    s = s.replace(/\\./g, '').replace(',', '.');\n  } else if (/^\\d{1,3}(,\\d{3})+(\\.\\d{1,2})?$/.test(s)) {\n    s = s.replace(/,/g, '');\n  } else if (/^\\d+,\\d{1,2}$/.test(s)) {\n    s = s.replace(',', '.');\n  }\n  const n = parseFloat(s);\n  return isNaN(n) ? 0 : Math.round(n);\n}\n\nfor (const item of items) {\n  let c = '';\n  try {\n    c = item.json.candidates?.[0]?.content?.parts?.[0]?.text || '';\n  } catch (e) {}\n  if (!c) continue;\n  const clean = c\n    .replace(/json\\n?/gi, '')\n    .replace(/\\n?/g, '')\n    .trim();\n  let prods = [];\n  try {\n    prods = JSON.parse(clean);\n    if (!Array.isArray(prods)) prods = [prods];\n  } catch (e) {\n    const m = clean.match(/\\[[\\s\\S]*\\]/);\n    if (m) {\n      try {\n        prods = JSON.parse(m[0]);\n        if (!Array.isArray(prods)) prods = [prods];\n      } catch (e2) {}\n    }\n  }\n  for (const p of prods) {\n    const nombre = String(p.producto || p.nombre || '').trim();\n    const precio = normalizarPrecio(p.precio || p.Precio || 0);\n    const unidad = String(p.unidad || 'un').trim().toLowerCase();\n    if (precio > 0 && nombre.length > 2) {\n      all.push({\n        producto: nombre,\n        precio: precio,\n        Precio: precio,\n        proveedor: proveedorArchivo,\n        Proveedor: proveedorArchivo,\n        unidad: unidad,\n        parser: 'gemini',\n        fallback: false\n      });\n    }\n  }\n}\n\nif (!all.length) {\n  return [{\n    json: {\n      error: true,\n      mensaje: 'Sin productos desde Gemini',\n      fallback_openai: true,\n      proveedor: proveedorArchivo\n    }\n  }];\n}\nreturn all.map(p => ({ json: p }));"
+      },
+      "name": "Parsear Gemini",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1232,
+        128
+      ],
+      "id": "574f65f9-3a2c-40ec-b532-636654d53f38"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\nconst systemPrompt = `Sos un extractor experto de listas de precios en español argentino. Tu ÚNICA función es devolver JSON válido.\nREGLAS ESTRICTAS:\n1. Devolvé SOLO un JSON array, sin explicaciones, sin markdown, sin backticks\n2. Cada item: { \"producto\": \"NOMBRE\", \"precio\": NUMERO, \"unidad\": \"UNIDAD\" }\n3. El precio debe ser un número entero sin $, sin puntos de miles, sin comas decimales. Ejemplo: $80.000 → 80000, 9.929,40 → 9929\n4. IGNORAR productos con precio 0 o sin precio\n5. IGNORAR: headers, títulos, subtotales, fechas, emails, teléfonos, direcciones, condiciones de pago\nREGLAS DE PRECIO (muy importante):\n- Si hay varias columnas de precio en la misma línea, tomá SIEMPRE el ÚLTIMO precio (precio final al público)\n- Si el precio tiene \"+ IVA\", tomá el precio FINAL que aparece después, no el precio sin IVA\n- Ejemplo: \"POLLOS 20 Kg. $ 3619.91 + IVA $ 80.000\" → precio: 80000\n- Ejemplo: \"BLENDERS PRIDE Bot 6 1000 9929,40\" → precio: 9929\nREGLAS DE UNIDAD DE MEDIDA:\n- La unidad es la PRESENTACIÓN DE VENTA: cajon, bolsa, caja, jaula, ristra, paq, maple, bidon, kilo, un, bot, pet, lat, etc.\n- Si hay una columna de presentación o unidad, usala como unidad. Ejemplos: \"CAJON\" → \"cajon\", \"BOLSA\" → \"bolsa\", \"Caja 5 Kg.\" → \"caja5kg\", \"Bot\" → \"bot\", \"UNID\" → \"un\"\n- Si no podés determinar la unidad, usá \"un\"\nREGLAS DE NOMBRE DE PRODUCTO (MUY IMPORTANTE):\n- El nombre debe ser EXACTAMENTE como aparece en la lista, CONSERVANDO el peso o cantidad que forme parte del nombre.\n- SÍ incluí el peso/cantidad dentro del nombre. Ejemplos:\n    \"APIO 6 kg CAJON\" → producto: \"APIO 6 kg\", unidad: \"cajon\"\n    \"ANCO 17 kg BOLSA\" → producto: \"ANCO 17 kg\", unidad: \"bolsa\"\n    \"AJO GRANDE 8 kg RISTRA\" → producto: \"AJO GRANDE 8 kg\", unidad: \"ristra\"\n    \"TOMATE PERITA 17 a 19 kg CAJON\" → producto: \"TOMATE PERITA 17 a 19 kg\", unidad: \"cajon\"\n    \"VERDEO PAQ\" → producto: \"VERDEO\", unidad: \"paq\"\n- O sea: del nombre se saca SOLO la presentación de venta (cajon/bolsa/caja/jaula/ristra/paq/etc.) y el precio. El peso en kg (ej \"6 kg\", \"17 a 19 kg\") SE QUEDA en el nombre.\n- NO incluyas el precio dentro del nombre.\n- NO incluyas la presentación de venta dentro del nombre.\n- NO incluyas códigos numéricos al inicio (ej: \"010068 ABADEJO...\" → nombre: \"ABADEJO FILET CONG 400-800\")\nFORMATOS ESPECIALES que vas a encontrar:\n- DOBLE COLUMNA: algunas listas tienen productos en dos columnas lado a lado. Extraé TODOS los productos de ambas columnas\n- TABLA CON CÓDIGO: formato \"CODIGO NOMBRE UNIDAD LINEA PRECIO\" → extraé nombre, unidad y último precio\n- BEBIDAS: formato \"NOMBRE Est/Bot/Pet CANT ML PRECIO\" → la unidad es el tipo de envase (bot, pet, lat) + los ml\n- CON IVA: siempre tomá el precio final (con IVA incluido), no el precio base\n- PRECIO SIN SÍMBOLO: algunos PDFs tienen el precio como número solo al final de la línea\nExtraé ABSOLUTAMENTE TODOS los productos. No cortes la lista.`;\nfor (const item of items) {\n  results.push({\n    json: {\n      geminiBody: {\n        contents: [{ \n          parts: [{ \n            text: systemPrompt + \"\\n\\nDatos a extraer:\\n\" + (item.json.text || '') \n          }] \n        }],\n        generationConfig: {\n          temperature: 0,\n          maxOutputTokens: 65536,\n          responseMimeType: \"application/json\",\n          thinkingConfig: { thinkingBudget: 0 }\n        }\n      },\n      proveedor: item.json.proveedor || 'Desconocido'\n    }\n  });\n}\nreturn results;"
+      },
+      "name": "Prep Gemini",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        656
+      ],
+      "id": "ab119923-1522-41e7-9c64-d733fc695f0f"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "check-fallback",
+              "leftValue": "={{ $json.fallback }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Es Fallback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        672
+      ],
+      "id": "b246980c-fa99-4c3a-a418-3db0d8dddcb3"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json || {};\n\nlet raw = String(\n  input.extractedText ||\n  (Array.isArray(input.pages) ? input.pages.map(p => p.markdown || '').join('\\n') : '') ||\n  input.text ||\n  input.raw ||\n  ''\n)\n.replace(/\\\\n/g, '\\n')\n.trim();\n\nif (!raw) return [];\n\nfunction normalizar(txt) {\n  return String(txt || '')\n    .normalize('NFD')\n    .replace(/[\\u0300-\\u036f]/g, '')\n    .toLowerCase()\n    .trim();\n}\n\n// v2 - Detecta numeros de telefono (AR) para que no entren como productos.\n//   Maneja el caso del OCR que parte el numero en pedazos: \"11-6165-\" + \"2633\".\nfunction esTelefono(txt) {\n  const t = String(txt || '');\n  // bloques de digitos separados por guion: 11-6165-2633, 6165-2633, 11-6165-\n  if (/\\d{2,4}-\\d{3,4}(-\\d{3,4})?/.test(t)) return true;\n  // la linea es SOLO un numero/codigo telefonico (con espacios, parentesis, guiones)\n  if (/^\\+?\\d[\\d\\s().-]{4,}$/.test(t.trim())) return true;\n  // prefijos tipicos de celular AR al inicio\n  if (/^\\s*(\\+?54\\s*9?|0?11|15)\\s*[\\d().\\s-]{6,}/.test(t)) return true;\n  return false;\n}\n\nfunction esBasura(txt) {\n  const t = normalizar(txt);\n\n  if (!t) return true;\n  if (/^[\\|\\-\\s]+$/.test(t)) return true;\n\n  if (t.includes('![')) return true;\n  if (t.includes('.jpeg') || t.includes('.jpg') || t.includes('.png')) return true;\n  if (t.includes('whatsapp')) return true;\n  if (t.includes('cel.') || t.includes('cel:')) return true;\n\n  // v2 - descartar telefonos (numero suelto o partido por el OCR)\n  if (esTelefono(txt)) return true;\n\n  const basura = [\n    'codigo',\n    'cod',\n    'art',\n    'producto',\n    'proveedor',\n    'descripcion',\n    'precio',\n    'match',\n    'lista',\n    'subtotal',\n    'total',\n    'fecha',\n    'vigencia',\n    'valido',\n    'email',\n    'telefono',\n    'direccion',\n    'condiciones',\n    'forma de pago',\n    'transferencia',\n    'cuit',\n    'pagina',\n    'page',\n    'Local 09',\n    '---'\n  ];\n\n  return basura.some(b => t === b || t.includes(b));\n}\n\nfunction convertirPrecio(txt) {\n  if (!txt) return null;\n\n  let s = String(txt)\n    .replace(/\\$/g, '')\n    .replace(/\\s+/g, '')\n    .trim();\n\n  if (!/\\d/.test(s)) return null;\n\n  // 7,273.61 -> 7273\n  if (/^\\d{1,3}(,\\d{3})+\\.\\d+$/.test(s)) {\n    return Math.trunc(Number(s.replace(/,/g, '')));\n  }\n\n  // 9.929,40 -> 9929\n  if (/^\\d{1,3}(\\.\\d{3})+,\\d+$/.test(s)) {\n    return Math.trunc(Number(s.replace(/\\./g, '').replace(',', '.')));\n  }\n\n  // 80.000 -> 80000\n  if (/^\\d{1,3}(\\.\\d{3})+$/.test(s)) {\n    return Number(s.replace(/\\./g, ''));\n  }\n\n  // 80,000 -> 80000\n  if (/^\\d{1,3}(,\\d{3})+$/.test(s)) {\n    return Number(s.replace(/,/g, ''));\n  }\n\n  // 9929,40 -> 9929\n  if (/^\\d+,\\d+$/.test(s)) {\n    return Math.trunc(Number(s.replace(',', '.')));\n  }\n\n  // 9929.40 -> 9929\n  if (/^\\d+\\.\\d+$/.test(s)) {\n    return Math.trunc(Number(s));\n  }\n\n  const n = Number(s);\n  return Number.isFinite(n) ? Math.trunc(n) : null;\n}\n\nfunction extraerPrecios(txt) {\n  const matches = String(txt).match(\n    /\\$?\\s*\\d{1,3}(?:[.,]\\d{3})+(?:[.,]\\d+)?|\\$?\\s*\\d+(?:[.,]\\d+)?/g\n  );\n\n  if (!matches) return [];\n\n  return matches\n    .map(x => convertirPrecio(x))\n    .filter(x => x !== null && x > 0);\n}\n\nfunction detectarUnidad(txt) {\n  const t = String(txt || '');\n\n  let m;\n\n  m = t.match(/\\b(caja)\\s*(\\d+)\\s*(kg|kgs|kilo|kilos)\\b/i);\n  if (m) return `caja${m[2]}kg`;\n\n  m = t.match(/\\bx\\s*(\\d+(?:[.,]\\d+)?)\\s*(kg|kgs|kilo|kilos)\\b/i);\n  if (m) return `x${m[1].replace(',', '.')}kg`;\n\n  m = t.match(/\\bx\\s*(\\d+)\\s*(ml|cc|lts|lt|l)\\b/i);\n  if (m) return `x${m[1]}${m[2]}`.toLowerCase();\n\n  m = t.match(/\\b(bot|botella)\\s*(\\d+)?\\s*(ml|cc|lts|lt|l)?\\b/i);\n  if (m) return `bot${m[2] || ''}${m[3] || ''}`.toLowerCase();\n\n  m = t.match(/\\b(pet)\\s*(\\d+)?\\s*(ml|cc|lts|lt|l)?\\b/i);\n  if (m) return `pet${m[2] || ''}${m[3] || ''}`.toLowerCase();\n\n  m = t.match(/\\b(lat|lata)\\s*(\\d+)?\\s*(ml|cc|lts|lt|l)?\\b/i);\n  if (m) return `lat${m[2] || ''}${m[3] || ''}`.toLowerCase();\n\n  m = t.match(/\\b(\\d+(?:[.,]\\d+)?)\\s*(kg|kgs|kilo|kilos)\\b/i);\n  if (m) return `${m[1].replace(',', '.')}kg`;\n\n  if (/\\bkg|kgs|kilo|kilos\\b/i.test(t)) return 'kg';\n  if (/\\bunid|unidad|uni|un\\b/i.test(t)) return 'un';\n\n  return 'un';\n}\n\nfunction limpiarNombre(nombre, unidad) {\n  let s = String(nombre || '').trim();\n\n  // sacar código inicial\n  s = s.replace(/^\\d{2,}\\s+/, '');\n\n  // sacar pipes y símbolos\n  s = s.replace(/\\|/g, ' ');\n  s = s.replace(/\\$/g, ' ');\n\n  // sacar precio final si quedó pegado\n  s = s.replace(/\\d{1,3}(?:[.,]\\d{3})+(?:[.,]\\d+)?\\s*$/g, '');\n  s = s.replace(/\\+\\s*iva/ig, '');\n\n  // sacar unidad del nombre SOLO si está al final\n  if (unidad && unidad !== 'un') {\n    const u = unidad.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\n    s = s.replace(new RegExp(`\\\\s*${u}\\\\s*$`, 'i'), '');\n  }\n\n  s = s.replace(/\\s+/g, ' ').trim();\n\n  return s;\n}\n\nfunction crearProducto(nombre, linea, precio) {\n  const unidad = detectarUnidad(linea);\n  const producto = limpiarNombre(nombre, unidad);\n\n  if (!producto) return null;\n  if (!precio || precio <= 0) return null;\n  if (esBasura(producto)) return null;\n\n  return {\n    producto,\n    precio: Math.trunc(precio),\n    unidad\n  };\n}\n\nconst lineas = raw\n  .split('\\n')\n  .map(l => l.trim())\n  .filter(Boolean);\n\nconst productos = [];\n\nfor (let linea of lineas) {\n  linea = linea\n    .replace(/…/g, '.')\n    .replace(/·/g, '.')\n    .replace(/\\s+/g, ' ')\n    .trim();\n\n  if (esBasura(linea)) continue;\n\n  // TABLAS CON |\n  if (linea.includes('|')) {\n    const cols = linea\n      .split('|')\n      .map(c => c.trim())\n      .filter(Boolean);\n\n    if (cols.length < 2) continue;\n\n    const preciosLinea = extraerPrecios(linea);\n    if (!preciosLinea.length) continue;\n\n    const precioFinal = preciosLinea[preciosLinea.length - 1];\n\n    let nombre = '';\n\n    for (const col of cols) {\n      if (esBasura(col)) continue;\n      if (/^\\d+$/.test(col)) continue;\n      if (col.includes('$')) continue;\n\n      const preciosCol = extraerPrecios(col);\n\n      // Si la columna es solo precio, la salto\n      if (\n        preciosCol.length &&\n        col.replace(/\\$?\\s*\\d{1,3}(?:[.,]\\d{3})+(?:[.,]\\d+)?|\\$?\\s*\\d+(?:[.,]\\d+)?/g, '').trim() === ''\n      ) {\n        continue;\n      }\n\n      nombre = col;\n      break;\n    }\n\n    const item = crearProducto(nombre, linea, precioFinal);\n    if (item) productos.push(item);\n\n    continue;\n  }\n\n  // TEXTO NORMAL\n  const precios = extraerPrecios(linea);\n  if (!precios.length) continue;\n\n  const precioFinal = precios[precios.length - 1];\n\n  let nombre = linea.replace(\n    /\\$?\\s*\\d{1,3}(?:[.,]\\d{3})+(?:[.,]\\d+)?\\s*$/g,\n    ''\n  );\n\n  nombre = nombre.replace(\n    /\\$?\\s*\\d+(?:[.,]\\d+)?\\s*$/g,\n    ''\n  );\n\n  const item = crearProducto(nombre, linea, precioFinal);\n  if (item) productos.push(item);\n}\n\n// eliminar duplicados\nconst vistos = new Set();\n\nconst salida = productos.filter(p => {\n  const key = `${p.producto}|${p.precio}|${p.unidad}`;\n  if (vistos.has(key)) return false;\n  vistos.add(key);\n  return true;\n});\n\nreturn salida.map(p => ({ json: p }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -688,
+        1136
+      ],
+      "id": "2925cb70-4b01-4ef5-b97b-96fd345671c0",
+      "name": "Parsea Imagenes"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\n\n// IDs obligatorios para la BD\nconst archivoSubidoId = item.json.body?.archivo_subido_id || item.json.archivo_subido_id || null;\nconst proveedorId = item.json.body?.proveedor_id || item.json.proveedor_id || null;\n\n// Proveedor que manda Mateo (tiene prioridad absoluta)\nconst proveedorWebhook = (item.json.body?.proveedor || item.json.proveedor || '').trim();\n\n// Campos opcionales del form\nconst fechaDesde = item.json.body?.fecha_vigencia_desde || item.json.fecha_vigencia_desde || '';\nconst fechaHasta = item.json.body?.fecha_vigencia_hasta || item.json.fecha_vigencia_hasta || '';\n\n// Detectar binario\nconst binaryKeys = Object.keys(item.binary || {});\nconst binaryKey = binaryKeys.find(k => ['archivo', 'data', 'file'].includes(k)) || binaryKeys[0] || 'data';\nconst binary = item.binary?.[binaryKey] || {};\n\nconst fileName = binary.fileName || '';\nconst mimeType = binary.mimeType || 'application/octet-stream';\n\nconst newBinary = {};\nif (binary && Object.keys(binary).length) {\n  newBinary.archivo = binary;\n}\n\nreturn [{\n  json: {\n    archivo_subido_id: archivoSubidoId,\n    proveedor_id: proveedorId,\n    proveedor: proveedorWebhook,\n    proveedor_manual: proveedorWebhook,\n    fecha_vigencia_desde: fechaDesde,\n    fecha_vigencia_hasta: fechaHasta,\n    file_name: fileName,\n    mime_type: mimeType,\n    origen_entrada: 'webhook',\n    message: {\n      document: {\n        file_name: fileName,\n        mime_type: mimeType\n      }\n    }\n  },\n  binary: newBinary\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1840,
+        704
+      ],
+      "id": "2e2cbb6a-30b5-44bb-8773-f9d1c3eb7ff4",
+      "name": "Leer webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// Arma el objeto final con items[].\n// El nombre del producto se respeta TAL CUAL viene de Procesar Excel\n// (ya viene literal). La unidad ya fue detectada upstream en i.json.unidad,\n// así que NO se vuelve a recortar nada del nombre.\n// ============================================================\nconst meta = (() => {\n  try { return $('Leer webhook').first().json; } catch (e) {}\n  try { return $('Normalizar Telegram').first().json; } catch (e) {}\n  return {};\n})();\n\nconst items = $input.all().map(i => ({\n  cod_prov: null,\n  prod_prov: i.json.producto,        // nombre literal, sin tocar\n  uni_medida: i.json.unidad || null, // unidad ya detectada upstream\n  precio: i.json.precio\n}));\n\nreturn [{\n  json: {\n    lista_id: parseInt(meta.archivo_subido_id),\n    archivo_subido_id: parseInt(meta.archivo_subido_id),\n    proveedor_id: parseInt(meta.proveedor_id),\n    items: items\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        688
+      ],
+      "id": "571ca2b8-e2bb-41ca-bc60-9fcdbddf70da",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "jsCode": "var items = $('Prep Gemini').all();\nvar results = [];\nvar systemPrompt = 'Sos un extractor de listas de precios. Tu UNICA funcion es devolver JSON valido. REGLAS: 1. Devuelve SOLO un JSON array, sin explicaciones, sin markdown, sin backticks. 2. Cada item: {\"producto\": \"NOMBRE\", \"precio\": NUMERO, \"unidad\": \"UNIDAD\"}. 3. El precio debe ser numero entero sin simbolos. 4. IGNORAR headers, titulos, subtotales, emails, telefonos. 5. SOLO incluir filas con nombre Y precio. 6. Extraer TODOS los productos.';\n\nfor (var i = 0; i < items.length; i++) {\n  var originalText = '';\n  try {\n    originalText = items[i].json.geminiBody.contents[0].parts[0].text || '';\n  } catch(e) {\n    originalText = items[i].json.text || items[i].json.mensaje || '';\n  }\n\n  if (!originalText) continue;\n\n  results.push({\n    json: {\n      openaiBody: {\n        model: \"gpt-4.1-mini\",\n        messages: [\n          { role: \"system\", content: systemPrompt },\n          { role: \"user\", content: originalText }\n        ],\n        temperature: 0,\n        max_tokens: 16384\n      },\n      proveedor: items[i].json.proveedor || 'Desconocido'\n    }\n  });\n}\n\nif (results.length === 0) {\n  return [{ json: { error: true, mensaje: 'Prep OpenAI: sin texto para procesar' } }];\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -112,
+        128
+      ],
+      "id": "e3094668-1200-475a-b8e3-aa39b383da00",
+      "name": "Prep OpenAI",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.openaiBody) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        64,
+        128
+      ],
+      "id": "7cc40368-23a2-4c49-a69a-2e9632ace100",
+      "name": "OpenAI API",
+      "notesInFlow": false,
+      "credentials": {
+        "openAiApi": {
+          "id": "REEMPLAZAR_POR_TU_CREDENCIAL",
+          "name": "OpenAI account"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst all = [];\nconst proveedor = (() => {\n  try { const p = $('Normalizar Telegram').first().json.proveedor; if (p && p !== 'archivo') return p; } catch(e) {}\n  try { const p = $('Leer webhook').first().json.proveedor; if (p && p !== 'archivo') return p; } catch(e) {}\n  return $('Prep OpenAI').first().json.proveedor || 'DESCONOCIDO';\n})();\n\nfunction normalizarPrecio(valor) {\n  if (valor === null || valor === undefined) return 0;\n  let s = String(valor).trim();\n  s = s.replace(/\\$/g, '').trim();\n  if (/^\\d{1,3}(\\.\\d{3})+(,\\d{1,2})?$/.test(s)) {\n    s = s.replace(/\\./g, '').replace(',', '.');\n  } else if (/^\\d{1,3}(,\\d{3})+(\\.\\d{1,2})?$/.test(s)) {\n    s = s.replace(/,/g, '');\n  } else if (/^\\d+,\\d{1,2}$/.test(s)) {\n    s = s.replace(',', '.');\n  }\n  const n = parseFloat(s);\n  return isNaN(n) ? 0 : Math.round(n);\n}\n\nfor (const item of items) {\n  let raw = '';\n  try {\n    raw = item.json.choices?.[0]?.message?.content || '';\n  } catch(e) {}\n  if (!raw) continue;\n\n  let clean = raw\n    .replace(/```json\\n?/gi, '')\n    .replace(/```\\n?/g, '')\n    .trim();\n\n  let productos = [];\n  try {\n    productos = JSON.parse(clean);\n    if (!Array.isArray(productos)) productos = [productos];\n  } catch(e) {\n    const m = clean.match(/\\[[\\s\\S]*\\]/);\n    if (m) {\n      try {\n        productos = JSON.parse(m[0]);\n        if (!Array.isArray(productos)) productos = [productos];\n      } catch(e2) {}\n    }\n  }\n\n  for (const p of productos) {\n    const nombre = String(p.producto || p.nombre || '').trim();\n    const precio = normalizarPrecio(p.precio || p.Precio || 0);\n    const unidad = String(p.unidad || 'un').trim().toLowerCase();\n    if (nombre.length > 2 && precio > 0) {\n      all.push({\n        producto: nombre,\n        precio: precio,\n        Precio: precio,\n        unidad: unidad,\n        proveedor: proveedor,\n        Proveedor: proveedor,\n        parser: 'openai',\n        fallback: false\n      });\n    }\n  }\n}\n\nif (!all.length) {\n  return [{\n    json: {\n      error: true,\n      mensaje: \"Sin productos desde OpenAI\",\n      proveedor: proveedor\n    }\n  }];\n}\n\nreturn all.map(p => ({ json: p }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        128
+      ],
+      "id": "c19c0dcb-391d-460a-adf8-d9d9ab7888ce",
+      "name": "Parsear OpenAI",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\n\nconst fileName =\n  item.json.file_name ||\n  item.json.message?.document?.file_name ||\n  item.binary?.archivo?.fileName ||\n  '';\n\nconst mimeType =\n  item.json.mime_type ||\n  item.json.message?.document?.mime_type ||\n  item.binary?.archivo?.mimeType ||\n  'application/octet-stream';\n\n// Proveedor desde webhook (prioridad absoluta)\nconst proveedorWebhook = (() => {\n  try { const p = $('Leer webhook').first().json.proveedor; if (p && p.trim()) return p.trim(); } catch(e) {}\n  return '';\n})();\n\n// Proveedor desde Telegram\nconst proveedorTelegram = (() => {\n  try { const p = $('Normalizar Telegram').first().json.proveedor; if (p && p.trim() && p !== 'archivo') return p.trim(); } catch(e) {}\n  return '';\n})();\n\nfunction limpiarNombreArchivo(nombre) {\n  return String(nombre || '')\n    .replace(/\\.[^.]+$/, '')\n    .replace(/[_]+/g, ' ')\n    .replace(/[-]+/g, ' ')\n    .replace(/\\s*\\(\\d+\\)\\s*$/i, '')\n    .replace(/\\s+v?\\d{3,}([._-]\\d+)*\\s*$/i, '')\n    .replace(/\\s+\\d{1,2}[\\/.-]\\d{1,2}[\\/.-]\\d{2,4}\\s*$/i, '')\n    .replace(/\\s{2,}/g, ' ')\n    .trim();\n}\n\nlet ext = '';\nif (fileName && fileName.includes('.')) {\n  ext = fileName.split('.').pop().toLowerCase();\n}\n\nconst proveedorArchivo = limpiarNombreArchivo(fileName);\n\nconst proveedorFinal =\n  proveedorWebhook ||\n  proveedorTelegram ||\n  proveedorArchivo ||\n  'Desconocido';\n\nconst proveedorOrigen =\n  proveedorWebhook ? 'webhook' :\n  proveedorTelegram ? 'telegram' :\n  proveedorArchivo ? 'file_name' :\n  'desconocido';\n\nreturn [{\n  json: {\n    ...item.json,\n    file_name_original: fileName,\n    file_name: fileName,\n    mime_type: mimeType,\n    ext,\n    proveedor: proveedorFinal,\n    proveedor_origen: proveedorOrigen\n  },\n  binary: item.binary\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1536,
+        704
+      ],
+      "id": "60d76c60-0fcb-4f24-8509-8e89bfb66ae9",
+      "name": "Resolver Proveedor"
+    },
+    {
+      "parameters": {
+        "jsCode": "const extraido = $input.first().json;\nconst meta = $('Resolver Proveedor').first().json;\n\nreturn [{\n  json: {\n    ...extraido,\n    proveedor: meta.proveedor || \"Desconocido\",\n    proveedor_origen: meta.proveedor_origen || \"\",\n    file_name: meta.file_name || \"\",\n    file_name_original: meta.file_name_original || \"\",\n    mime_type: meta.mime_type || \"\",\n    ext: meta.ext || \"\",\n    tipo_archivo: meta.tipo_archivo || \"\"\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        672
+      ],
+      "id": "95cd52eb-e7fe-4e8d-8fb1-c93fbf5bfeeb",
+      "name": "Unir Meta PDF"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "63d1d60d-03d3-4380-b6af-7115bdf51c2b",
+              "leftValue": "=={{ $json.fallback_openai.toBoolean() }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        464,
+        128
+      ],
+      "id": "384393ab-eeac-4b11-903d-ec6f8ec8d3d7",
+      "name": "OpenAI Fallback?",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "resource": "image",
+        "operation": "analyze",
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list",
+          "cachedResultName": "GPT-4O"
+        },
+        "text": "Sos un extractor de listas de precios. Leé la imagen con máxima precisión.\n\nREGLAS:\n- Extraé CADA producto con su precio EXACTO tal como aparece escrito\n- NO redondees, NO estimes, NO inventes ningún precio\n- Si un precio no se puede leer, omití el producto\n- NO agregues productos que no estén visibles en la imagen\n- El proveedor es \"{{ $json.proveedor }}\"\n\nRespondé ÚNICAMENTE con un JSON array válido, sin texto antes ni después, sin bloques de código markdown:\n\n[\n  {\n    \"producto\": \"nombre exacto del producto\",\n    \"precio\": 12345,\n    \"proveedor\": \"{{ $json.proveedor }}\",\n    \"Proveedor\": \"{{ $json.proveedor }}\",\n    \"unidad\": \"kilo\"\n  }\n]\n\nLos precios son números enteros sin puntos ni comas. Ejemplo: doce mil quinientos = 12500",
+        "inputType": "base64",
+        "binaryPropertyName": "archivo",
+        "simplify": false,
+        "options": {
+          "maxTokens": 4096
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 2.1,
+      "position": [
+        -1952,
+        1552
+      ],
+      "id": "d976869b-556b-4f60-b242-52a6469a339b",
+      "name": "Analyze image",
+      "credentials": {
+        "openAiApi": {
+          "id": "REEMPLAZAR_POR_TU_CREDENCIAL",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://tu-app-interna.example.com/api/extracciones",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {
+          "timeout": 3000000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2048,
+        688
+      ],
+      "id": "e5503afe-196b-4d16-8fbb-1b1bdfa7b93b",
+      "name": "HTTP Request PDF y IMAGEN"
+    },
+    {
+      "parameters": {
+        "content": "Realiza la normalizacion Gemini, si falla OpenIA",
+        "height": 320,
+        "width": 1616
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -192,
+        16
+      ],
+      "typeVersion": 1,
+      "id": "74c554b6-8594-48d5-bd21-6c9a411b4b57",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "Normalizacion de imagen\n\n",
+        "height": 256,
+        "width": 560
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1088,
+        1056
+      ],
+      "typeVersion": 1,
+      "id": "d40476e1-ad48-499e-be98-0f9e1166ff2d",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "Normalizacion de PDF\n\n",
+        "height": 256,
+        "width": 544
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -944,
+        608
+      ],
+      "typeVersion": 1,
+      "id": "08acd294-19a2-42d7-be09-b6fde3957c7b",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "Normalizacion de IMG con OpenIA\n",
+        "height": 256,
+        "width": 544
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1104,
+        208
+      ],
+      "typeVersion": 1,
+      "id": "5dee66c7-e430-4f42-9da1-680f7a47bc05",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "Carga a la base de datos mysql",
+        "height": 272,
+        "width": 900,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        1312,
+        592
+      ],
+      "typeVersion": 1,
+      "id": "aaa72d21-d531-434f-bde0-f775cc74d74d",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "content": "Entrada de los datos mediante App web",
+        "height": 192,
+        "width": 848,
+        "color": 3
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -2208,
+        656
+      ],
+      "typeVersion": 1,
+      "id": "9c77308a-630e-474a-a3f3-4db029925634",
+      "name": "Sticky Note5"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=YOUR_GEMINI_API_KEY ",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "=={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -1808,
+        1392
+      ],
+      "id": "d314913a-fca7-401c-89d9-5eff3065dcda",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst binaryData = await this.helpers.getBinaryDataBuffer(0, 'archivo');\nconst base64 = binaryData.toString('base64');\nconst mimeType = item.binary.archivo.mimeType;\n\nreturn [{\n  json: {\n    contents: [\n      {\n        parts: [\n          {\n            text: \"Eres un OCR especializado en listas de precios de carnicerías argentinas.\\n\\nREGLA CLAVE: En Argentina el PUNTO es separador de MILES.\\n$14.000 = 14000, $9.500 = 9500, $25.000 = 25000\\n\\nTodos los precios están entre 5000 y 99000. Si ves un número menor a 1000, lo estás leyendo mal.\\n\\nDevuelve SOLO este JSON sin texto ni backticks:\\n[{\\\"producto\\\": \\\"Parrillero\\\", \\\"precio\\\": 14000, \\\"unidad\\\": \\\"kilo\\\"}]\"\n          },\n          {\n            inline_data: {\n              mime_type: mimeType,\n              data: base64\n            }\n          }\n        ]\n      }\n    ],\n    generationConfig: {\n      temperature: 0,\n      maxOutputTokens: 4096\n    }\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2064,
+        1392
+      ],
+      "id": "ac9c0e83-132f-4038-bc79-183d37954f3b",
+      "name": "Code in JavaScript2"
+    },
+    {
+      "parameters": {
+        "binaryProperty": "archivo",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mistralAi",
+      "typeVersion": 1,
+      "position": [
+        -1056,
+        1136
+      ],
+      "id": "b3d4a217-b02b-48df-bd7b-996721a48d48",
+      "name": "Extract text",
+      "credentials": {
+        "mistralCloudApi": {
+          "id": "REEMPLAZAR_POR_TU_CREDENCIAL",
+          "name": "Mistral Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "NODOS ANTERIORES DE IMAGEN\n",
+        "height": 368,
+        "width": 512,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -2144,
+        1344
+      ],
+      "typeVersion": 1,
+      "id": "90eee1c0-6a3d-4121-abb9-fd3574845574",
+      "name": "Sticky Note7"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Quita el IVA + descuento del proveedor.\n// Solo aplica si el proveedor está en REGLAS; si no, el payload sale igual.\n// Funciona tanto si el producto viene anidado en items[] como suelto.\nconst REGLAS = {\n  \"dba\":       { iva: 0.21, desc: 0.15 },\n  \"proveedor06\": { iva: 0.21 },\n  \"cabesa\":    { iva: 0.21, desc: 0.15 },\n  \"delico\":    { iva: 0.21, desc: 0.10 },\n  \"diswine\":   { iva: 0.21, desc: 0.15 },\n  \"proveedor13\": { iva: 0.21 },\n  \"proveedor12\":      { iva: 0.105 },\n  \"janelac\":   { iva: 0.21 },\n};\nfunction normProv(nombre) {\n  return String(nombre || \"\")\n    .toLowerCase()\n    .normalize(\"NFD\")\n    .replace(/[\\u0300-\\u036f]/g, \"\")\n    .replace(/\\s/g, \"\");\n}\nfunction buscarRegla(proveedor) {\n  const p = normProv(proveedor);\n  if (!p) return null;\n  for (const clave in REGLAS) {\n    if (p.includes(clave)) return REGLAS[clave];\n  }\n  return null;\n}\n// Aplica IVA + descuento a un precio\nfunction aplicar(precioRaw, regla) {\n  let precio = Number(precioRaw) || 0;\n  precio = precio / (1 + regla.iva);                  // saca el IVA incluido\n  if (regla.desc) precio = precio * (1 - regla.desc); // descuento del proveedor\n  return Math.round(precio);\n}\n// Actualiza precio Y Precio (el sistema lee la versión con mayúscula aguas abajo)\nfunction aplicarItem(it, regla) {\n  const nuevo = aplicar(it.precio != null ? it.precio : it.Precio, regla);\n  return { ...it, precio: nuevo, Precio: nuevo };\n}\n// Proveedor global desde los nodos de arriba (puede venir vacío en algunos paths)\nconst proveedorGlobal = (() => {\n  try { const p = $('Resolver Proveedor').first().json.proveedor; if (p && String(p).trim()) return p; } catch (e) {}\n  try { const p = $('Leer webhook').first().json.proveedor; if (p && String(p).trim()) return p; } catch (e) {}\n  try { const p = $('Normalizar Telegram').first().json.proveedor; if (p && String(p).trim()) return p; } catch (e) {}\n  return \"\";\n})();\nconsole.log(\"DEBUG proveedor recibido:\", JSON.stringify(proveedorGlobal));\nreturn $input.all().map(({ json }) => {\n  // Proveedor: primero el global; si no, el del propio payload o el de sus items.\n  let proveedor = proveedorGlobal;\n  if (!proveedor) proveedor = json.proveedor || json.Proveedor || \"\";\n  if (!proveedor && Array.isArray(json.items) && json.items[0]) {\n    proveedor = json.items[0].proveedor || json.items[0].Proveedor || \"\";\n  }\n  const regla = buscarRegla(proveedor);\n  if (!regla) return { json }; // proveedor sin regla -> sale igual\n  // Caso A: payload con items[]\n  if (Array.isArray(json.items)) {\n    const items = json.items.map((it) => aplicarItem(it, regla));\n    return { json: { ...json, items } };\n  }\n  // Caso B: el propio item es el producto (precio suelto)\n  if (json.precio != null || json.Precio != null) {\n    return { json: aplicarItem(json, regla) };\n  }\n  return { json };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1616,
+        688
+      ],
+      "id": "88f7c471-03ae-4df1-833d-32d0a75447e0",
+      "name": "\"Quitar IVA y Descuento\""
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// Validar cantidad de productos (nodo Code \"Run Once for All Items\",\n// va JUSTO ANTES del HTTP Request que devuelve a la app).\n//\n// Regla (zona de aviso):\n//   - MENOS de 2 productos válidos  -> ERROR, corta el flujo (no va a la app).\n//   - entre 2 y 5 (inclusive)        -> PASA, pero marca aviso \"pocos productos\".\n//   - MÁS de 5                       -> OK normal.\n//\n// Cuenta PRODUCTOS REALES: nombre no vacío + precio numérico > 0.\n// Es FLEXIBLE con los nombres de campo: acepta producto/prod_prov/Producto\n// para el nombre, y precio/Precio/precio_final para el precio. Además, si los\n// productos vienen ANIDADOS en un array (items/productos/data) dentro de un\n// solo objeto, los detecta y cuenta igual.\n// ============================================================\n\nvar MIN_ERROR = 2;   // por debajo de esto -> error\nvar MIN_OK    = 5;   // de MIN_ERROR a MIN_OK (inclusive) -> pasa con aviso\n\nvar entrada = $input.all();\n\n// --- localizar la lista de productos a contar ---\n// Caso A: cada item de n8n es un producto (lo normal).\n// Caso B: viene UN solo item con un array adentro (items/productos/data).\nvar lista = [];\nif (entrada.length === 1 && entrada[0].json && typeof entrada[0].json === \"object\") {\n  var j0 = entrada[0].json;\n  var arr = j0.items || j0.productos || j0.data || j0.lista || null;\n  if (Array.isArray(arr) && arr.length > 0) {\n    lista = arr;                       // Caso B: productos anidados\n  } else {\n    lista = entrada.map(function (it) { return it.json; }); // Caso A con 1 item\n  }\n} else {\n  lista = entrada.map(function (it) { return it.json; });   // Caso A\n}\n\n// --- extraer nombre y precio sin importar el nombre exacto del campo ---\nfunction getNombre(o) {\n  if (!o) return \"\";\n  var v = o.producto != null ? o.producto\n        : o.prod_prov != null ? o.prod_prov\n        : o.Producto != null ? o.Producto\n        : o.nombre != null ? o.nombre\n        : \"\";\n  return String(v == null ? \"\" : v).trim();\n}\nfunction getPrecio(o) {\n  if (!o) return NaN;\n  var v = o.precio != null ? o.precio\n        : o.Precio != null ? o.Precio\n        : o.precio_final != null ? o.precio_final\n        : o.Total != null ? o.Total\n        : null;\n  return Number(v);\n}\nfunction esProductoValido(o) {\n  if (getNombre(o) === \"\") return false;\n  var p = getPrecio(o);\n  return isFinite(p) && p > 0;\n}\n\nvar validos = lista.filter(esProductoValido);\nvar cantidad = validos.length;\n\nvar ref = lista[0] || (entrada[0] && entrada[0].json) || {};\nvar proveedor = ref.proveedor || ref.Proveedor || ref.file_name_original || \"desconocido\";\n\n// --- MENOS DE 2: error, corta ---\nif (cantidad < MIN_ERROR) {\n  throw new Error(\n    \"Validación fallida: se exportaron \" + cantidad +\n    \" producto(s) válido(s) (mínimo \" + MIN_ERROR + \"). Proveedor/archivo: \" + proveedor +\n    \". No se envía a la app.\"\n  );\n}\n\n// --- ENTRE 2 y 5: pasa, pero avisa ---\nif (cantidad <= MIN_OK) {\n  console.warn(\"AVISO: pocos productos (\" + cantidad + \") para \" + proveedor +\n    \". Se envía igual, pero conviene revisar la lista.\");\n  return entrada.map(function (it) {\n    if (it.json && typeof it.json === \"object\") {\n      it.json.aviso_pocos_productos = true;\n      it.json.cantidad_productos = cantidad;\n    }\n    return it;\n  });\n}\n\n// --- MÁS DE 5: OK normal ---\nreturn entrada;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1824,
+        688
+      ],
+      "id": "a953a3b3-f536-45c2-a534-66475e36e5ae",
+      "name": "Validar_Minimo.js"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Leer webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Procesar Excel": {
+      "main": [
+        [
+          {
+            "node": "Es Fallback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File1": {
+      "main": [
+        [
+          {
+            "node": "Procesar Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Extract from File1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract from File2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract from File1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract from File2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File2": {
+      "main": [
+        [
+          {
+            "node": "Unir Meta PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Procesar PDF": {
+      "main": [
+        [
+          {
+            "node": "Es Fallback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini API": {
+      "main": [
+        [
+          {
+            "node": "Parsear Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsear Gemini": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prep Gemini": {
+      "main": [
+        [
+          {
+            "node": "Gemini API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Es Fallback?": {
+      "main": [
+        [
+          {
+            "node": "Prep Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsea Imagenes": {
+      "main": [
+        [
+          {
+            "node": "Es Fallback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer webhook": {
+      "main": [
+        [
+          {
+            "node": "Resolver Proveedor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "\"Quitar IVA y Descuento\"",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prep OpenAI": {
+      "main": [
+        [
+          {
+            "node": "OpenAI API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI API": {
+      "main": [
+        [
+          {
+            "node": "Parsear OpenAI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsear OpenAI": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Fallback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolver Proveedor": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unir Meta PDF": {
+      "main": [
+        [
+          {
+            "node": "Procesar PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Fallback?": {
+      "main": [
+        [],
+        []
+      ]
+    },
+    "Code in JavaScript2": {
+      "main": [
+        []
+      ]
+    },
+    "Extract text": {
+      "main": [
+        [
+          {
+            "node": "Parsea Imagenes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "\"Quitar IVA y Descuento\"": {
+      "main": [
+        [
+          {
+            "node": "Validar_Minimo.js",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar_Minimo.js": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request PDF y IMAGEN",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "tags": []
+}

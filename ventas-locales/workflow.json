@@ -1,0 +1,361 @@
+{
+  "name": "Ventas locales",
+  "nodes": [
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "76020244-c8f7-4e97-ae50-6d6ead2618ee",
+      "name": "Email Trigger (IMAP)",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        96
+      ],
+      "credentials": {
+        "imap": {
+          "id": "REEMPLAZAR_POR_TU_CREDENCIAL",
+          "name": "IMAP account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "  const LOCALES = [\n    \"Local 01 Centro\",\"Local 02 Recoleta\",\"Local 03 Palermo\",\"Local 04 Oeste\",\"Local 05\",\n    \"Local 06 Este\",\"Local 07 Norte\",\"Local 08 Norte\",\"Local 09 Sur\",\"Local 10 Centro\"\n  ];\n  function pick(o,k){ for(const x of k){ if(o && o[x]!==undefined && o[x]!==null && o[x]!=='') return o[x]; } return ''; }\n  function limpiar(t){ return String(t||'').replace(/\\r/g,'').replace(/[ \\t]+/g,' ').replace(/\\n{3,}/g,'\\n\\n').trim(); }\n  \n  const out = [];\n  for (const item of $input.all()) {\n    const j = item.json;\n    const subject = pick(j,['subject','Subject']);\n    const from = pick(j,['from','From']);\n    let cuerpo = j.textPlain || '';\n    if (!cuerpo && j.textHtml) cuerpo = String(j.textHtml).replace(/<[^>]+>/g,' ');\n    cuerpo = limpiar(cuerpo).slice(0,4000);\n    const correo = 'ASUNTO: '+subject+'\\nDE: '+from+'\\n\\nCUERPO:\\n'+cuerpo;\n    const rawDate = pick(j,['date','Date']);\n    const dt = DateTime.fromJSDate(new Date(rawDate)).setZone('America/Argentina/Buenos_Aires');\n    const prompt =\n  'Sos un asistente que lee correos de cierre de caja o ventas de locales gastronomicos. Te paso un correo. Devolve UNICAMENTE un JSON valido, sin texto extra ni bloques de codigo, con:\\n'+\n  '- \"es_venta\": true si informa venta/cierre de caja de un local; false si es otra cosa.\\n'+\n  '- \"local\": DEBE ser EXACTAMENTE uno de esta lista oficial (respetando mayusculas, minusculas y tildes): '+LOCALES.join('; ')+'. '+\n  'Elegi el que corresponda por asunto, remitente o cuerpo. Pistas de equivalencia: \"comedor local 09\"/\"local 09 comedor\" -> Local 09 Sur; \"L08.NORTE\"/\"Local 08 Wilson Norte\" -> Local 08 Norte; \"LOCAL 07 DEL NORTE\" -> Local 07 Norte; \"Local 10\"/\"Local 10 Centro Madero\" -> Local 10 Centro; \"LOCAL 06 7070\" -> Local 06 Este; \"Local 03 Palermo\"/\"local 03 palermo bar\" -> Local 03 Palermo; \"Local 04 Oeste\"/\"LOCAL 04 DEL OESTE\" -> Local 04 Oeste. Si ninguno corresponde con seguridad, devolve \"\".\\n'+\n  '- \"monto\": monto TOTAL de la venta como numero entero en pesos, sin simbolos ni separadores; si no, null.\\n'+\n  '- \"fecha\": fecha de la venta DD/MM/AAAA; si no, \"\".\\n\\nCORREO:\\n'+correo;\n    out.push({ json: {\n      _fechaMail: dt.isValid ? dt.toFormat('dd/MM/yyyy') : '',\n      _horaMail:  dt.isValid ? dt.toFormat('HH:mm') : '',\n      _asunto: limpiar(subject),\n      _texto: correo,\n      geminiBody: { contents: [{ parts: [{ text: prompt }] }] },\n    }});\n  }\n  return out;"
+      },
+      "id": "6e0315bd-3620-4cc4-9bf1-6ad81363ce0a",
+      "name": "Code in JavaScript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=YOUR_GEMINI_API_KEY",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.geminiBody }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "8fd2dfae-459c-4f04-b404-c6a25183c32a",
+      "name": "Gemini API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        96
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "function parseMonto(str){\n  let s=String(str).replace(/[^\\d.,]/g,''); if(!s) return null;\n  const P=s.includes('.'),C=s.includes(',');\n  if(P&&C){ if(s.lastIndexOf(',')>s.lastIndexOf('.')) s=s.replace(/\\./g,'').replace(',','.'); else s=s.replace(/,/g,''); }\n  else if(C){ const p=s.split(','); s=(p.length===2&&p[1].length===2)?p[0]+'.'+p[1]:s.replace(/,/g,''); }\n  else if(P){ const p=s.split('.'); s=(p.length===2&&p[1].length===2)?p[0]+'.'+p[1]:s.replace(/\\./g,''); }\n  const n=Number(s); return isNaN(n)?null:n;\n}\nfunction formatPesos(n){ if(n===null||n===undefined||isNaN(Number(n)))return''; const s=Math.round(Math.abs(Number(n))).toString(); return (Number(n)<0?'-$':'$')+s.replace(/\\B(?=(\\d{3})+(?!\\d))/g,'.'); }\nfunction fechaPartes(f){\n  const m=String(f||'').match(/(\\d{1,2})[\\/\\-.](\\d{1,2})[\\/\\-.](\\d{2,4})/);\n  if(!m) return { display:'', iso:null };\n  let d=m[1].padStart(2,'0'), mo=m[2].padStart(2,'0'), y=m[3];\n  if(y.length===2) y='20'+y; else if(y.length===3) y='2'+y;\n  return { display: d+'/'+mo+'/'+y, iso: y+'-'+mo+'-'+d };\n}\n// Fuerza el local a la lista oficial (no depende de que la IA acierte)\nconst OFICIALES = [\"Local 01 Centro\",\"Local 02 Recoleta\",\"Local 03 Palermo\",\"Local 04 Oeste\",\"Local 05\",\"Local 06 Este\",\"Local 07 Norte\",\"Local 08 Norte\",\"Local 09 Sur\",\"Local 10 Centro\"];\nfunction norm(s){ return String(s||'').toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim(); }\nfunction canonLocal(raw){\n  const n = norm(raw);\n  if(!n) return '';\n  for(const o of OFICIALES){ if(norm(o)===n) return o; }\n  if(n.includes('Local 10')) return 'Local 10 Centro';\n  if(n.includes('Local 09')) return 'Local 09 Sur';\n  if(n.includes('Local 07')) return 'Local 07 Norte';\n  if(n.includes('local 08')) return 'Local 08 Norte';\n  if(n.includes('Local 04 Oeste')||n.includes('LOCAL 04 DEL OESTE')) return 'Local 04 Oeste';\n  if(n.includes('local 06')) return 'Local 06 Este';\n  if(n.includes('Local 05')) return 'Local 05';\n  if(n.includes('Local 02')&&n.includes('polo')) return 'Local 03 Palermo';\n  if(n.includes('Local 02')) return 'Local 02 Recoleta';\n  if(n.includes('Local 01 Centro')) return 'Local 01 Centro';\n  return String(raw||'').trim();\n}\n\nconst prepAll=$('Code in JavaScript').all();\nconst respAll=$input.all();\nconst out=[];\nfor(let i=0;i<respAll.length;i++){\n  const prep=(prepAll[i]&&prepAll[i].json)||{};\n  const r=(respAll[i]&&respAll[i].json)||{};\n  let texto=''; try{ texto=r?.candidates?.[0]?.content?.parts?.[0]?.text||''; }catch(e){}\n  let data={}; try{ data=JSON.parse(String(texto).replace(/```json/gi,'').replace(/```/g,'').trim()); }catch(e){ data={}; }\n\n  // MONTO: prioridad al del ASUNTO\n  let montoNum=null;\n  const mAsunto=String(prep._asunto||'').match(/\\$\\s*([\\d.,]+)/);\n  if(mAsunto) montoNum=parseMonto(mAsunto[1]);\n  if(montoNum===null||isNaN(montoNum)){ montoNum=(data.monto!==null&&data.monto!==undefined&&data.monto!=='')?Number(data.monto):null; }\n  if(montoNum===null||isNaN(montoNum)){\n    const t=prep._texto||'';\n    const mm=t.match(/(total de ventas|venta bruta|venta total)[^\\d]{0,15}([\\d.,]+)/i)||t.match(/\\$\\s*([\\d.,]+)/);\n    if(mm) montoNum=parseMonto(mm[2]||mm[1]);\n  }\n\n  // FECHA\n  let fechaRaw=String(data.fecha||'').trim();\n  if(!fechaRaw){ const t=prep._texto||''; const fm=t.match(/(\\d{1,2}[\\/-]\\d{1,2}[\\/-]\\d{2,4})/); if(fm) fechaRaw=fm[1]; }\n\n  if(data.es_venta===false) continue;\n  if(montoNum===null||isNaN(montoNum)) continue;\n\n  const fMail=fechaPartes(prep._fechaMail);\n  const fVenta=fechaPartes(fechaRaw);\n  const hora=String(prep._horaMail||'').trim();\n  const horaSql=/^\\d{1,2}:\\d{2}$/.test(hora)?hora+':00':(hora||null);\n  const local=canonLocal(data.local);\n\n  out.push({ json: {\n    'Fecha mail': fMail.display,\n    'Hora mail': hora,\n    'Local': local,\n    'Monto': formatPesos(montoNum),\n    'Fecha venta': fVenta.display,\n    'Asunto': prep._asunto||'',\n    fecha_mail_sql: fMail.iso,\n    hora_mail_sql: horaSql,\n    monto_num: montoNum,\n    fecha_venta_sql: fVenta.iso,\n    asunto_sql: String(prep._asunto||'').slice(0,500),\n  }});\n}\nreturn out;"
+      },
+      "id": "73570b76-a4a6-4e85-99cc-17df49696be7",
+      "name": "Parse Code",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Venta Locales",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Hoja 1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Fecha mail",
+              "displayName": "Fecha mail",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Hora mail",
+              "displayName": "Hora mail",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Local",
+              "displayName": "Local",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Monto",
+              "displayName": "Monto",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Fecha venta ",
+              "displayName": "Fecha venta ",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Asunto",
+              "displayName": "Asunto",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Fecha venta",
+              "displayName": "Fecha venta",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "cfca811a-5c2e-47b1-a4cc-57a7f775fccc",
+      "name": "Append row in sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        896,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REEMPLAZAR_POR_TU_CREDENCIAL",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "table": {
+          "__rl": true,
+          "value": "cruce_ventas_mail",
+          "mode": "list",
+          "cachedResultName": "cruce_ventas_mail"
+        },
+        "dataMode": "defineBelow",
+        "valuesToSend": {
+          "values": [
+            {
+              "column": "fecha_mail",
+              "value": "={{ $json.fecha_mail_sql }}"
+            },
+            {
+              "column": "hora_mail",
+              "value": "={{ $json[\"Hora mail\"] }}"
+            },
+            {
+              "column": "local",
+              "value": "={{ $json.Local }}"
+            },
+            {
+              "column": "monto",
+              "value": "={{ $json.monto_num }}"
+            },
+            {
+              "column": "fecha_venta",
+              "value": "={{ $json.fecha_venta_sql }}"
+            },
+            {
+              "column": "asunto",
+              "value": "={{ $json.asunto_sql }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8efa036d-3507-4617-8761-1fd4cef67359",
+      "name": "Insert rows in a table",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        896,
+        192
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "REEMPLAZAR_POR_TU_CREDENCIAL",
+          "name": "base ventas"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "options": {}
+      },
+      "id": "fd982051-574b-4cf9-bcfa-d38872df0209",
+      "name": "Convert to File",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        336
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "b00a413d-5b53-47de-9687-91b877f07834",
+      "name": "Send an Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        560
+      ],
+      "webhookId": "acf4971d-d6fc-4f8c-a610-6cfbcf42136e",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "operation": "select",
+        "table": {
+          "__rl": true,
+          "value": "cruce_ventas_mail",
+          "mode": "list",
+          "cachedResultName": "cruce_ventas_mail"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.5,
+      "position": [
+        192,
+        448
+      ],
+      "id": "5f3fa773-9f9e-46e8-8314-f1597345a92f",
+      "name": "Select rows from a table",
+      "credentials": {
+        "mySql": {
+          "id": "REEMPLAZAR_POR_TU_CREDENCIAL",
+          "name": "base ventas"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Email Trigger (IMAP)": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Gemini API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini API": {
+      "main": [
+        [
+          {
+            "node": "Parse Code",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Code": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Insert rows in a table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert rows in a table": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "tags": []
+}
